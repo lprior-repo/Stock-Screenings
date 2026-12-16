@@ -387,3 +387,48 @@ fn merge_members(feed: Option<Vec<Member>>, holdings: Option<Holdings>) -> Resul
     }
     Ok(members.into_values().collect())
 }
+
+pub(super) fn watchlist(tickers: &[String], collector: &mut Collector) -> Result<Membership> {
+    if tickers.is_empty() || tickers.len() > super::MAX_SCREEN_TICKERS {
+        return Err(Error::Limit("live screens require 1–25 tickers".into()));
+    }
+    let mut symbols = BTreeSet::new();
+    let mut members = Vec::new();
+    for input in tickers {
+        let ticker = super::parse::ticker(&input.trim().to_ascii_uppercase())?;
+        if !ticker.bytes().any(|c| c.is_ascii_alphabetic())
+            || !symbols.insert(canonical_ticker(&ticker))
+        {
+            return Err(Error::Invalid(format!(
+                "invalid or duplicate ticker {ticker}"
+            )));
+        }
+        members.push(Member {
+            name: ticker.clone(),
+            ticker,
+            cik: None,
+            cik_provenance: None,
+            cik_conflict: false,
+            sector: None,
+        });
+    }
+    add_gap(
+        &mut collector.gaps,
+        None,
+        Dataset::Constituents,
+        "membership_provisional",
+        "User watchlist only. Index membership and completeness are unverified.",
+    )?;
+    Ok(Membership {
+        universe: Universe {
+            source: "local:watchlist".into(),
+            membership_complete: false,
+            cross_check: "User-selected tickers only. No index membership claim.".into(),
+            sponsor_position_count: None,
+            non_equity_positions: Vec::new(),
+            etf_only: Vec::new(),
+            feed_only: Vec::new(),
+        },
+        members,
+    })
+}

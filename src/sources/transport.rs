@@ -587,7 +587,7 @@ impl Credentials {
 
 /// A credential from the environment, or else from the keys file. The
 /// environment always wins. Values are never logged or stored.
-fn env_value(name: &str) -> Option<String> {
+pub(super) fn env_value(name: &str) -> Option<String> {
     std::env::var(name)
         .ok()
         .or_else(|| keys_file().get(name).cloned())

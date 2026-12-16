@@ -14,6 +14,7 @@ use std::{
 mod cross_check_cmd;
 mod dossier_cmd;
 mod f4_publication;
+mod screen_cmd;
 mod supplement;
 mod workflow;
 
@@ -46,6 +47,34 @@ struct Cli {
 enum Command {
     /// Check one ticker against public releases and optional archived evidence.
     CrossCheck(cross_check_cmd::Options),
+    /// Acquire a watchlist or use a snapshot, check sources and replay a seven-filter run.
+    Screen(screen_cmd::Options),
+    /// Parse a 10-K, 8-K or amendment from local HTML, text or EDGAR submission.
+    ParseFiling {
+        #[arg(
+            long,
+            required_unless_present = "accession",
+            conflicts_with = "accession"
+        )]
+        input: Option<PathBuf>,
+        /// Download an entire submission using its accession and ten-digit CIK.
+        #[arg(long, requires = "cik")]
+        accession: Option<String>,
+        #[arg(long, default_value = "policy.toml")]
+        policy: PathBuf,
+        /// Required for a standalone primary document.
+        #[arg(long)]
+        form: Option<String>,
+        #[arg(long)]
+        cik: Option<String>,
+        /// Expected comma-separated SEC items for an 8-K.
+        #[arg(long)]
+        items: Option<String>,
+        #[arg(long)]
+        output: PathBuf,
+        #[arg(long)]
+        strict: bool,
+    },
     /// Acquire provider data or synthetic fixture data and publish one immutable snapshot.
     Refresh {
         #[arg(long)]
@@ -72,6 +101,9 @@ enum Command {
         /// Acquire SEC Company Facts and the dated sponsor roster without FMP.
         #[arg(long, conflicts_with_all = ["fixture", "reported_facts", "share_basis"])]
         free_sec: bool,
+        /// Limit live acquisition to named securities. Uses configured FMP unless --free-sec.
+        #[arg(long, value_delimiter=',',conflicts_with_all=["etf_holdings","fixture","share_basis"])]
+        ticker: Vec<String>,
     },
     /// Build a source-separated SEC annual-facts snapshot from an already captured snapshot.
     /// Reuses the parent's content-addressed raw payloads and performs no network access.
@@ -572,6 +604,76 @@ fn main() -> ExitCode {
 
 fn execute(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::ParseFiling {
+            input,
+            accession,
+            policy,
+            form,
+            cik,
+            items,
+            output,
+            strict,
+        } => {
+            if output.try_exists()? {
+                return Err(Error::Invalid("choose a new output file".into()));
+            }
+            if let Some(parent) = output.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let bytes = match (input, accession.as_deref(), cik.as_deref()) {
+                (Some(path), None, _) => {
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(path)?
+                        .take(model::MAX_PAYLOAD_BYTES.saturating_add(1))
+                        .read_to_end(&mut bytes)?;
+                    bytes
+                }
+                (None, Some(number), Some(id)) => {
+                    let mut raw = output.as_os_str().to_os_string();
+                    raw.push(".source.txt");
+                    let path = PathBuf::from(raw);
+                    if path.try_exists()? {
+                        return Err(Error::Invalid("source output already exists".into()));
+                    }
+                    let (policy, _) = policy::load(&policy)?;
+                    let bytes = sources::SecDocumentFetcher::live(&policy)
+                        .complete_submission(id, number)?;
+                    write_export(&path, &bytes)?;
+                    bytes
+                }
+                _ => {
+                    return Err(Error::Invalid(
+                        "provide a local file or accession with CIK".into(),
+                    ));
+                }
+            };
+            let form = form.map(|v| v.trim().to_ascii_uppercase());
+            let report = screener::dossier::filing::parse(
+                &bytes,
+                form.as_deref(),
+                cik.as_deref(),
+                items.as_deref(),
+            )?;
+            if accession.is_some() && report.accession != accession {
+                return Err(Error::Integrity(
+                    "downloaded accession does not match request".into(),
+                ));
+            }
+            write_export(&output, &serde_json::to_vec_pretty(&report)?)?;
+            emit(&format!(
+                "{} | {} items | {} exhibits and attachments | {} issues | {}\n",
+                report.form,
+                report.items.len(),
+                report.attachments.len(),
+                report.issues.len(),
+                report.sha256
+            ))?;
+            if strict && !report.issues.is_empty() {
+                return Err(Error::Invalid("filing requires review".into()));
+            }
+            Ok(())
+        }
+        Command::Screen(options) => screen_cmd::run(&cli.store, options),
         Command::CrossCheck(options) => cross_check_cmd::run(&cli.store, options),
         Command::Refresh {
             as_of,
@@ -584,6 +686,7 @@ fn execute(cli: Cli) -> Result<()> {
             reported_facts,
             share_basis,
             free_sec,
+            ticker,
         } => {
             let captured_at = acquisition_time(captured_at)?;
             let options = RefreshOptions {
@@ -604,6 +707,7 @@ fn execute(cli: Cli) -> Result<()> {
                 &reported_facts,
                 share_basis.as_deref(),
                 free_sec,
+                &ticker,
             )
             .map(|_| ())
         }
@@ -669,7 +773,7 @@ fn execute(cli: Cli) -> Result<()> {
                 },
             };
             policy::load(&policy)?.0.validate_filter4()?;
-            let snapshot = refresh(&cli.store, &policy, &options, &[], None, true)?;
+            let snapshot = refresh(&cli.store, &policy, &options, &[], None, true, &[])?;
             let weekly_root = cli.store.join("weekly");
             let output_dir = weekly_root.join(&as_of);
             run_filter4(
@@ -687,7 +791,7 @@ fn execute(cli: Cli) -> Result<()> {
         Command::DeriveSec {
             snapshot,
             captured_at,
-        } => derive_sec_snapshot(&cli.store, &snapshot, &captured_at),
+        } => derive_sec_snapshot(&cli.store, &snapshot, &captured_at).map(|_| ()),
         Command::RefreshSecQuarters { snapshot } => {
             refresh_sec_filings(&cli.store, &snapshot, None)
         }
@@ -1425,7 +1529,7 @@ fn refresh_sec_filings(
     ))
 }
 
-fn derive_sec_snapshot(root: &Path, parent_id: &str, captured_at: &str) -> Result<()> {
+fn derive_sec_snapshot(root: &Path, parent_id: &str, captured_at: &str) -> Result<String> {
     model::validate_timestamp(captured_at)?;
     let mut store = Store::open(root)?;
     let mut snapshot = store.verify_manifest(parent_id)?;
@@ -1672,7 +1776,8 @@ fn derive_sec_snapshot(root: &Path, parent_id: &str, captured_at: &str) -> Resul
     let gaps = store.snapshot_gap_count(&id)?;
     emit(&format!(
         "SEC-derived snapshot {id} | parent {parent_id} | SEC per-security period/field rows {indexed} | security rows {observations} | split events {splits} | indexed gaps {gaps}\n"
-    ))
+    ))?;
+    Ok(id)
 }
 
 fn archived_payload(store: &Store, reference: &model::PayloadRef) -> Result<RawPayload> {
@@ -1782,6 +1887,7 @@ fn refresh(
     supplements: &[PathBuf],
     share_basis: Option<&Path>,
     free_sec: bool,
+    tickers: &[String],
 ) -> Result<String> {
     model::validate_date(&options.as_of)?;
     model::validate_timestamp(&options.captured_at)?;
@@ -1805,7 +1911,9 @@ fn refresh(
     let attempt = policy_attempt(&hash);
     let mut store = Store::open(root)?;
     let mut stage = store.begin_stage()?;
-    let acquired = if free_sec {
+    let acquired = if !tickers.is_empty() {
+        sources::refresh_watchlist_into(options, &policy, &hash, &mut stage, tickers, free_sec)
+    } else if free_sec {
         sources::free::refresh_free_sec_into(options, &policy, &hash, &mut stage)
     } else {
         sources::refresh_into_with_share_basis(options, &policy, &hash, &mut stage, share_basis)

@@ -40,7 +40,7 @@ fn capture<T>(
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct MacroCheck {
     pub series: String,
     pub unit: &'static str,
@@ -244,74 +244,122 @@ pub fn public_report(
     as_of: &str,
     ticker: &str,
 ) -> Result<(PublicReport, Vec<RawPayload>)> {
-    policy.validate()?;
-    crate::calendar::price_age(as_of, as_of)?;
     let ticker = parse::ticker(&ticker.to_ascii_uppercase())?;
-    let mut provider = Provider::live_free(policy);
-    let mut collector = Collector::new(policy.data.max_attempts, None);
-    let mut series = Vec::new();
-    for (dataset, id, days) in [
-        (Dataset::Cpi, "CPIAUCSL", 5200),
-        (Dataset::IgYield, "BAMLC0A0CMEY", 1100),
-        (Dataset::TreasuryYield, "DGS10", 400),
-        (Dataset::TreasuryYield, "DGS3MO", 400),
-        (Dataset::TreasuryYield, "DTB3", 400),
-    ] {
-        let start = enrich::offset_date(as_of, days)?;
-        let request = enrich::public_fred_request(dataset, id);
-        let mut gaps = Vec::new();
-        let parsed = capture(&mut provider, &mut collector, request, |payload| {
-            fred::public_csv(payload, id, &start, as_of, &mut gaps)
-        })?;
-        collector.gaps.extend(gaps);
-        series.push(parsed.unwrap_or_else(|| MacroSeries {
-            series_id: id.into(),
-            observations: vec![],
-        }));
-    }
-    let macro_checks = check_macro(as_of, &mut provider, &mut collector, &mut series)?;
-    let nasdaq_close_last = capture(
-        &mut provider,
-        &mut collector,
-        Request {
-            dataset: Dataset::Prices,
-            subject: Some(ticker.clone()),
-            service: Service::Public(PublicFeed::Nasdaq),
-            endpoint: format!("api/quote/{ticker}/historical"),
-            query: vec![
-                ("assetclass", "stocks".into()),
-                ("fromdate", enrich::offset_date(as_of, 1)?),
-                ("todate", as_of.into()),
-                ("limit", "10".into()),
-            ],
-        },
-        |payload| public::nasdaq(payload, &ticker, as_of),
-    )?;
-    let nasdaq_annuals = capture(
-        &mut provider,
-        &mut collector,
-        Request {
-            dataset: Dataset::Income,
-            subject: Some(ticker.clone()),
-            service: Service::Public(PublicFeed::Nasdaq),
-            endpoint: format!("api/company/{ticker}/financials"),
-            query: vec![("frequency", "1".into())],
-        },
-        |payload| statements::annuals(payload, &ticker, as_of),
-    )?
-    .unwrap_or_default();
-    let report = PublicReport {
-        nasdaq_annuals,
-        as_of: as_of.into(),
-        ticker,
-        nasdaq_close_last,
-        macro_checks,
-        payloads: collector.references,
-        attempts: collector.attempts,
-        gaps: collector.gaps,
-    };
-    Ok((report, collector.payloads))
+    let (mut batch, mut bodies) = PublicBatch::start(policy, as_of)?;
+    let (report, extra) = batch.check(&ticker)?;
+    bodies.extend(extra);
+    Ok((report, bodies))
 }
 
+/// Fetch common releases once, sharing rate limits and the exact same
+/// macro observations across all securities in this screen.
+pub struct PublicBatch {
+    provider: Provider,
+    as_of: String,
+    max_attempts: u32,
+    checks: Vec<MacroCheck>,
+    references: Vec<PayloadRef>,
+    attempts: Vec<FetchAttempt>,
+    gaps: Vec<Gap>,
+}
+impl PublicBatch {
+    pub fn start(policy: &Policy, as_of: &str) -> Result<(Self, Vec<RawPayload>)> {
+        policy.validate()?;
+        crate::calendar::price_age(as_of, as_of)?;
+        let mut provider = Provider::live_free(policy);
+        let mut collector = Collector::new(policy.data.max_attempts, None);
+        let mut series = Vec::new();
+        for (dataset, id, days) in [
+            (Dataset::Cpi, "CPIAUCSL", 5200),
+            (Dataset::IgYield, "BAMLC0A0CMEY", 1100),
+            (Dataset::TreasuryYield, "DGS10", 400),
+            (Dataset::TreasuryYield, "DGS3MO", 400),
+            (Dataset::TreasuryYield, "DTB3", 400),
+        ] {
+            let start = enrich::offset_date(as_of, days)?;
+            let request = enrich::public_fred_request(dataset, id);
+            let mut gaps = Vec::new();
+            let parsed = capture(&mut provider, &mut collector, request, |payload| {
+                fred::public_csv(payload, id, &start, as_of, &mut gaps)
+            })?;
+            collector.gaps.extend(gaps);
+            series.push(parsed.unwrap_or_else(|| MacroSeries {
+                series_id: id.into(),
+                observations: vec![],
+            }));
+        }
+        let macro_checks = check_macro(as_of, &mut provider, &mut collector, &mut series)?;
+        Ok((
+            Self {
+                provider,
+                as_of: as_of.into(),
+                max_attempts: policy.data.max_attempts,
+                checks: macro_checks,
+                references: collector.references,
+                attempts: collector.attempts,
+                gaps: collector.gaps,
+            },
+            collector.payloads,
+        ))
+    }
+
+    /// Only the additional ticker-specific bodies are returned here.
+    pub fn check(&mut self, ticker: &str) -> Result<(PublicReport, Vec<RawPayload>)> {
+        let ticker = parse::ticker(&ticker.to_ascii_uppercase())?;
+        let as_of = self.as_of.as_str();
+        let mut collector = Collector::new(self.max_attempts, None);
+        let nasdaq_close_last = capture(
+            &mut self.provider,
+            &mut collector,
+            Request {
+                dataset: Dataset::Prices,
+                subject: Some(ticker.clone()),
+                service: Service::Public(PublicFeed::Nasdaq),
+                endpoint: format!("api/quote/{ticker}/historical"),
+                query: vec![
+                    ("assetclass", "stocks".into()),
+                    ("fromdate", enrich::offset_date(as_of, 1)?),
+                    ("todate", as_of.into()),
+                    ("limit", "10".into()),
+                ],
+            },
+            |payload| public::nasdaq(payload, &ticker, as_of),
+        )?;
+        let nasdaq_annuals = capture(
+            &mut self.provider,
+            &mut collector,
+            Request {
+                dataset: Dataset::Income,
+                subject: Some(ticker.clone()),
+                service: Service::Public(PublicFeed::Nasdaq),
+                endpoint: format!("api/company/{ticker}/financials"),
+                query: vec![("frequency", "1".into())],
+            },
+            |payload| statements::annuals(payload, &ticker, as_of),
+        )?
+        .unwrap_or_default();
+        let report = PublicReport {
+            nasdaq_annuals,
+            as_of: as_of.into(),
+            ticker,
+            nasdaq_close_last,
+            macro_checks: self.checks.clone(),
+            payloads: self
+                .references
+                .iter()
+                .cloned()
+                .chain(collector.references)
+                .collect(),
+            attempts: self
+                .attempts
+                .iter()
+                .cloned()
+                .chain(collector.attempts)
+                .collect(),
+            gaps: self.gaps.iter().cloned().chain(collector.gaps).collect(),
+        };
+        Ok((report, collector.payloads))
+    }
+}
 #[cfg(test)]
 mod tests;

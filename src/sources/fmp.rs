@@ -311,9 +311,31 @@ pub(super) fn statement(
         // Optional fields are absent on historical endpoints. Preserve a
         // supplied zero, and never manufacture one when a line is missing.
         let optional: &[&str] = match payload.reference.dataset {
-            Dataset::Balance => &["totalAssets", "totalCurrentLiabilities"],
+            Dataset::Income => &[
+                "costOfRevenue",
+                "grossProfit",
+                "interestIncome",
+                "netInterestIncome",
+            ],
+            Dataset::Balance => &[
+                "totalAssets",
+                "totalCurrentLiabilities",
+                "totalEquity",
+                "totalLiabilitiesAndTotalEquity",
+            ],
             Dataset::CashFlow => &[
                 "operatingCashFlow",
+                "freeCashFlow",
+                "netCashProvidedByInvestingActivities",
+                "netCashProvidedByFinancingActivities",
+                "netChangeInCash",
+                "effectOfForexChangesOnCash",
+                "cashAtBeginningOfPeriod",
+                "cashAtEndOfPeriod",
+                "netCashProvidedByOperatingActivities",
+                "commonDividendsPaid",
+                "preferredDividendsPaid",
+                "commonStockIssuance",
                 "interestPaid",
                 "commonStockRepurchased",
                 "commonStockIssued",
@@ -326,6 +348,14 @@ pub(super) fn statement(
                 let observation = parse::number(Some(value), key, &context, gaps)?;
                 fields.insert(key.to_owned(), observation);
             }
+        }
+        if payload.reference.dataset == Dataset::CashFlow
+            && let Some(value) = row.get("netIncome")
+        {
+            fields.insert(
+                "cashFlowNetIncome".into(),
+                parse::number(Some(value), "netIncome", &context, gaps)?,
+            );
         }
         annuals.push(AnnualRecord {
             fiscal_year,

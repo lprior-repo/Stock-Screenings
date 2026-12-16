@@ -98,6 +98,14 @@ impl<'a> Collector<'a> {
             self.preflight()?;
             let label = |detail: String| match batch {
                 Some(batch) => format!("{detail}; batch {batch}"),
+                None if matches!(
+                    request.dataset,
+                    Dataset::Income | Dataset::Balance | Dataset::CashFlow
+                ) && request.service == super::transport::Service::Fmp
+                    && request.query.iter().any(|(k, v)| *k == "limit" && v == "5") =>
+                {
+                    format!("{detail}; annual limit 5")
+                }
                 None => detail,
             };
             let gap_subject = || match batch {

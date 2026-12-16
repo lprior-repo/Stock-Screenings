@@ -237,22 +237,7 @@ fn compute_with_semantics(
     };
     run.policy_hash = policy_hash;
     if let Some(f4) = &frozen.filter4 {
-        let prior = f4
-            .prior
-            .as_ref()
-            .map(|reference| -> Result<screener::filter4::F4Run> {
-                Ok(serde_json::from_slice(&archive.read(reference)?)?)
-            })
-            .transpose()?;
-        let price_screen = screener::filter4::evaluate_weekly(
-            snap,
-            &frozen.snapshot,
-            &policy,
-            &run.policy_hash,
-            &screener::filter4::OwnerInputs::default(),
-            f4.context.as_ref(),
-            prior.as_ref(),
-        )?;
+        let price_screen = valuation(archive, snap, &run, &policy, f4)?;
         decision::require_revised_filter4(&mut run, &price_screen, &policy)?;
     }
     for (ticker, filters) in audits {
@@ -270,7 +255,36 @@ fn compute_with_semantics(
             }
         }
     }
+    if let Some(audit) = &frozen.audit {
+        let blockers = audit.verify(archive, &run, &registry_hash)?;
+        decision::require_source_checks(&mut run, &blockers, &policy)?;
+    }
     Ok(run)
+}
+
+pub(super) fn valuation(
+    archive: &Archive,
+    snap: &Snapshot,
+    run: &RunResult,
+    policy: &Policy,
+    f4: &FrozenFilter4,
+) -> Result<screener::filter4::F4Run> {
+    let prior = f4
+        .prior
+        .as_ref()
+        .map(|reference| -> Result<screener::filter4::F4Run> {
+            Ok(serde_json::from_slice(&archive.read(reference)?)?)
+        })
+        .transpose()?;
+    screener::filter4::evaluate_weekly(
+        snap,
+        &run.snapshot_id,
+        policy,
+        &run.policy_hash,
+        &screener::filter4::OwnerInputs::default(),
+        f4.context.as_ref(),
+        prior.as_ref(),
+    )
 }
 
 fn reconcile(

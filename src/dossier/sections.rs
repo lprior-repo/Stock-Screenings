@@ -3,6 +3,8 @@
 //! One streaming pass over the document renders visible text into lines. Lines
 //! that look like `Item N.` or `PART N` headings then cut the lines into bodies.
 //! No DOM is built, and every buffer is bounded.
+mod html;
+pub(super) use html::render_document;
 use std::collections::BTreeMap;
 
 use quick_xml::Reader;

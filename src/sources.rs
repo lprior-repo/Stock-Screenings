@@ -358,7 +358,7 @@ pub fn refresh(
     policy: &Policy,
     policy_hash: &str,
 ) -> Result<SnapshotDraft> {
-    let (snapshot, payloads) = refresh_internal(options, policy, policy_hash, None)?;
+    let (snapshot, payloads) = refresh_internal(options, policy, policy_hash, None, None)?;
     Ok(SnapshotDraft { snapshot, payloads })
 }
 
@@ -420,7 +420,7 @@ pub fn refresh_into(
     policy_hash: &str,
     stage: &mut StagingStore,
 ) -> Result<Snapshot> {
-    refresh_internal(options, policy, policy_hash, Some(stage)).map(|(snapshot, _)| snapshot)
+    refresh_internal(options, policy, policy_hash, Some(stage), None).map(|(snapshot, _)| snapshot)
 }
 
 /// Staged refresh with an owner supplied, content-addressed share-basis file.
@@ -612,11 +612,44 @@ fn user_input_attempt(payload: &RawPayload, state: AttemptState, detail: &str) -
     }
 }
 
+pub const MAX_SCREEN_TICKERS: usize = 25;
+
+pub fn current_report_since(as_of: &str) -> Result<String> {
+    enrich::offset_date(as_of, 365)
+}
+
+/// A live user watchlist never implies index membership. A configured FMP
+/// connection supplements SEC unless the caller explicitly opts out.
+pub fn refresh_watchlist_into(
+    options: &RefreshOptions,
+    policy: &Policy,
+    policy_hash: &str,
+    stage: &mut StagingStore,
+    tickers: &[String],
+    free_sec: bool,
+) -> Result<Snapshot> {
+    if options.fixture.is_some() || options.etf_holdings.is_some() {
+        return Err(Error::Invalid(
+            "watchlists cannot override other roster inputs".into(),
+        ));
+    }
+    let sec_only = free_sec || transport::env_value("FMP_API_KEY").is_none();
+    refresh_internal(
+        options,
+        policy,
+        policy_hash,
+        Some(stage),
+        Some((tickers, sec_only)),
+    )
+    .map(|(snapshot, _)| snapshot)
+}
+
 fn refresh_internal(
     options: &RefreshOptions,
     policy: &Policy,
     policy_hash: &str,
     staging: Option<&mut StagingStore>,
+    watchlist: Option<(&[String], bool)>,
 ) -> Result<(Snapshot, Vec<crate::model::RawPayload>)> {
     validate_date(&options.as_of)?;
     validate_timestamp(&options.captured_at)?;
@@ -624,6 +657,7 @@ fn refresh_internal(
     policy.validate()?;
     let mut provider = match &options.fixture {
         Some(path) => Provider::fixture(path)?,
+        None if matches!(watchlist, Some((_, true))) => Provider::live_free(policy),
         None => Provider::live(policy),
     };
     if let Some(stage) = staging.as_deref()
@@ -632,7 +666,14 @@ fn refresh_internal(
         provider.use_filing_cache(filing_cache::FilingCache::open(stage.archive_root())?);
     }
     let mut collector = Collector::new(policy.data.max_attempts, staging);
-    let result = acquire(options, policy, policy_hash, &mut provider, &mut collector);
+    let result = acquire(
+        options,
+        policy,
+        policy_hash,
+        &mut provider,
+        &mut collector,
+        watchlist,
+    );
     match result {
         Ok(mut snapshot) => {
             snapshot.payloads = collector.references;
@@ -665,17 +706,26 @@ fn acquire(
     policy_hash: &str,
     provider: &mut Provider,
     collector: &mut Collector,
+    watchlist: Option<(&[String], bool)>,
 ) -> Result<Snapshot> {
-    let mut membership = universe::collect(options, provider, collector)?;
+    let sec_only = matches!(watchlist, Some((_, true)));
+    let mut membership = match watchlist {
+        Some((symbols, _)) => universe::watchlist(symbols, collector)?,
+        None => universe::collect(options, provider, collector)?,
+    };
     let mut members = membership.members;
     entities::resolve_missing_ciks(&mut members, provider, collector)?;
-    let mut entities = entities::collect(members, provider, collector)?;
+    let mut entities = if sec_only {
+        entities::collect_free(members, collector)?
+    } else {
+        entities::collect(members, provider, collector)?
+    };
     // Count resolved issuer identities, not tickers: share classes collapse
     // under one CIK and conflicting/unresolved CIKs cannot certify coverage.
     let validated_issuer_count =
         distinct_validated_issuer_count(entities.issuers.keys().map(String::as_str));
     membership.universe.membership_complete &= validated_issuer_count >= 500;
-    if !provider.synthetic() && validated_issuer_count < 500 {
+    if watchlist.is_none() && !provider.synthetic() && validated_issuer_count < 500 {
         add_gap(
             &mut collector.gaps,
             None,
@@ -684,8 +734,29 @@ fn acquire(
             "fewer than 500 distinct reconciled issuer CIKs; full S&P 500 membership has not been established",
         )?;
     }
-    enrich::entities(options, policy, provider, collector, &mut entities)?;
-    let mut macro_series = enrich::macro_series(options, policy, provider, collector)?;
+    let mut macro_series = if sec_only {
+        free::capture_live_inputs(options, policy, provider, collector, &mut entities)?
+    } else {
+        enrich::entities(
+            options,
+            policy,
+            provider,
+            collector,
+            &mut entities,
+            watchlist.is_some(),
+        )?;
+        if watchlist.is_some() {
+            enrich::free_macro_series(options, policy, provider, collector)?
+        } else {
+            enrich::macro_series(options, policy, provider, collector)?
+        }
+    };
+    if watchlist.is_some() && options.sec_text == SecTextMode::Fetch {
+        let since = current_report_since(&options.as_of)?;
+        for work in entities.issuers.values() {
+            enrich::current_reports(&work.issuer, &since, provider, collector)?;
+        }
+    }
     add_gap(
         &mut collector.gaps,
         None,
@@ -721,7 +792,7 @@ fn acquire(
             SnapshotMode::Live
         },
         policy_hash: policy_hash.into(),
-        financial_basis: None,
+        financial_basis: sec_only.then_some(crate::model::FinancialBasis::SecCompanyFacts),
         derived_from_snapshot: None,
         universe: membership.universe,
         issuers,

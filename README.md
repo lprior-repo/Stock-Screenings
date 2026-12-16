@@ -2,6 +2,51 @@
 
 Start with the [investment framework](docs/FRAMEWORK.txt). The Rust CLI archives inputs, calculates screening metrics and records missing evidence. A price discrepancy, a filing gap and a negative investment judgment mean different things.
 
+## Screen a watchlist in one command
+
+From the repository root, use the [pinned Rust toolchain](rust-toolchain.toml) and a new output directory.
+
+```sh
+cargo build --locked --bin screener
+target/debug/screener screen --ticker AAPL,MSFT,JPM,O --output-dir out/review
+```
+
+Open **out/review/report.md**. Each ticker links to the exact checks that affected its status. The command uses the last completed US session before today. Supply `--as-of YYYY-MM-DD` to choose another prior session. A watchlist has 1–25 securities and cannot establish S&P 500 membership or the market-wide valuation regime.
+
+- Set `SEC_USER_AGENT` to your real name or organization and contact email for EDGAR. Missing credentials are reported. The parser also works on local documents without credentials.
+- With `FMP_API_KEY`, the watchlist requests profiles, statements, raw-basis closes and split events. A declined long statement request (HTTP 402) gets one attempt at a five-period series. Both requests are recorded. The seven-year minimum stays in effect. With Company Facts available, the live screen derives SEC financials while retaining the separate provider history.
+- Without FMP, or with `--free-sec`, the workflow uses the SEC route and optional Alpaca credentials. Both routes request macro data. Public checks use Nasdaq, FRED, Treasury and BLS. Extra market providers are opt-in and may have account or plan restrictions. Try `--provider twelve-data,eodhd --demo` on AAPL alone, or supply existing `--receipt` IDs for the matching ticker and date.
+- For each issuer, the live watchlist requests indexed annual and proxy material, the latest applicable quarterly report and up to 12 recent 8-K or 8-K/A submissions in the trailing 365-day window. Additional indexed reports left uncaptured are visible gaps. Latest annual amendments stay separate. Source coverage varies by issuer.
+- To capture only, use `refresh --ticker AAPL,MSFT --as-of "$DATE"`. To evaluate an existing snapshot, use `screen --snapshot "$SNAPSHOT" --offline --output-dir out/archive-review`. Offline mode skips new public comparisons. It is required for fixtures and snapshots over 25 securities. For the original live checks use `replay --run "$RUN" --output reproduced.json`.
+
+The screen verifies its frozen run offline before exporting. A disputed source, missing comparison, failed required extraction or unresolved filing alert disables eligible prices and prevents a ready decision. Existing exclusions and rejections remain in place. A successful exit means the report was produced. **`screen --strict` additionally requires full operational qualification**, including index and attested reference coverage. Expect a nonzero exit on a watchlist. Use `summary.json` to check the ticker-level findings separately.
+
+| File | How to use it |
+| --- | --- |
+| `report.md`, `summary.json` | Review statuses, source blockers, report hashes, the snapshot ID and the frozen run ID. |
+| `filings/index.json` | Find each issuer’s accessions, parse findings, event alerts, source hashes and parsed files. |
+| `acquisition.json`, `audit.json`, `checks/` | Trace provider failures, raw public bodies, arithmetic and comparison results. Eight internal provider identities cover gross profit, two balance checks, income, operating cash, free cash, the cash roll-forward and cash-flow components including FX. |
+| `run.json`, `run.csv`, `valuation.json` | Inspect decision reasons, numeric inputs, revised Filter 4, valuation assumptions and questions requiring review. |
+| `research.json`, `qualification.json` | Locate every unanswered question by filter and source, existing answers and extraction gaps. Filter 6 depends on a growth thesis. Owner judgments require actual answers. |
+
+Banks receive a net-interest bridge, insurers an equity reconciliation and equity REITs an FFO bridge where the required components exist. Sector reviews include issuer-specific follow-up work. Differences between gross and net revenue presentations can change bank ratios. Treat an accounting difference as a reconciliation task.
+
+## Parse 10-K and 8-K filings
+
+```sh
+target/debug/screener parse-filing --input annual.htm --form 10-K --output out/annual.json
+target/debug/screener parse-filing --input event.htm --form 8-K --items 2.02,9.01 --output out/event.json
+target/debug/screener parse-filing --input submission.txt --output out/submission.json
+# Live example with SEC_USER_AGENT configured
+target/debug/screener parse-filing --cik 0001173313 --accession 0001213900-25-032135 --output out/edgar.json
+```
+
+Standalone files require a form. Supported forms include 10-K, 10-KT, 8-K and their /A amendments. A complete EDGAR submission supplies the form and can include exhibits. Live accession retrieval saves the original bytes beside the JSON as `.source.txt`. Supply an optional CIK to check issuer identity on local files. `--strict` returns failure after writing a report with parsing issues.
+
+The output retains the visible lines, item headings, event descriptions, one-based inclusive line ranges, repeated candidate positions, hashes, links, submission metadata, cover facts, inline XBRL contexts, dimensions, units and facts. Each item body starts after its heading. Its hash covers the rendered body joined with LF. The full input hash always covers the original bytes. Inner document hashes cover the decoded UTF-8 representation. Every included attachment gets a type and hash. The parser renders supported HTML and text exhibits, including earnings releases. It never follows links or assumes an external exhibit was present.
+
+HTML5 tokenization uses `html5ever`, encoding fallback uses `encoding_rs`, item recognition uses `regex`, and XML/iXBRL parsing uses `quick-xml`. Calculations use `rust_decimal`. The limits are 64 MiB per input and 512 document blocks. Scanned images, PDFs, binary spreadsheets, legacy non-inline XBRL attachments and externally incorporated material require separate review. Tables are rendered as text. Item boundaries are heuristic. Check `issues`, `alerts` and `unlocated_annual_items` before relying on a section. See the [filing validation sample](docs/filing-validation.md).
+
 ## Check one ticker without API keys
 
 Run from the repository root with rustup and the [pinned toolchain](rust-toolchain.toml).

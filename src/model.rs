@@ -41,6 +41,7 @@ pub enum Dataset {
     AnnualReportAmendment,
     Proxy,
     QuarterlyReport,
+    CurrentReport,
     SecTickerExchangeMap,
     NasdaqListed,
     OtherListed,

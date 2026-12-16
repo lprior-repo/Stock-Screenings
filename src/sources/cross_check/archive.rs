@@ -284,6 +284,7 @@ fn financials(
             .map(|y| y.period_end.as_str())
             .collect()
     };
+    periods.extend(issuer.annuals.iter().map(|a| a.period_end.as_str()));
     if let Some(feed) = public {
         periods.extend(feed.nasdaq_annuals.iter().map(|y| y.period_end.as_str()));
     }
@@ -340,6 +341,16 @@ fn financials(
                 .zip(fact)
                 .and_then(|(doc, f)| inline(doc, issuer.cik.as_deref()?, end, field, f));
             let amount = primary(field);
+            let provider = feed
+                .and_then(|r| r.fields.get(field))
+                .and_then(|v| v.amount());
+            let provider_check = feed.map(|_| statements::equality(provider, sec_amount(field)));
+            if sec_basis
+                && let Some(check) = provider_check
+                && check != "matched"
+            {
+                blockers.insert(format!("{end} {check} provider vs SEC"));
+            }
             let comparator = if sec_basis {
                 inline_value.as_ref().map(|v| v.0)
             } else {
@@ -359,8 +370,17 @@ fn financials(
                 blockers.insert(format!("{end} {status} annual fields"));
             }
             fields.insert(field,json!({"status":status,"snapshot":amount,"sec":sec_amount(field),
-                "inline":inline_value,"unit":fact.map(|f|&f.unit),"concepts":fact.map(|f|&f.concepts),
+                "provider":provider,"provider_vs_sec":provider_check,"inline":inline_value,"unit":fact.map(|f|&f.unit),"concepts":fact.map(|f|&f.concepts),
                 "locations":fact.map(|f|&f.locations),"reason":fact.and_then(|f|f.reason.as_ref())}));
+        }
+        let arithmetic =
+            feed.map(|row| statements::feed_checks(|key| row.fields.get(key)?.amount()));
+        if let Some(checks) = &arithmetic {
+            for (name, status) in checks {
+                if *status != "matched" {
+                    blockers.insert(format!("{end} provider {name} {status}"));
+                }
+            }
         }
         let ratios = statements::ratios(primary);
         let mut comparison = BTreeMap::new();
@@ -379,7 +399,7 @@ fn financials(
         results.push(json!({"period_end":end,"accession":sec.map(|y|&y.accession),
             "companyfacts_sha256":sec.map(|y|&y.payload_hash),"filing":reference,
             "filing_parse_error":document.as_ref().and_then(|d|d.as_ref().err()).map(ToString::to_string),
-            "fields":fields,"ratios":ratios,"nasdaq_ratio_checks":comparison}));
+            "fields":fields,"provider_arithmetic":arithmetic,"ratios":ratios,"nasdaq_ratio_checks":comparison}));
     }
     Ok(results)
 }

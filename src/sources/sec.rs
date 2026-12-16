@@ -328,6 +328,7 @@ fn parse_filing_rows(
     history_start: Option<&str>,
     notice_start: Option<&str>,
 ) -> Result<Documents> {
+    let current_since = super::current_report_since(as_of)?;
     let forms = column(rows, "form")?;
     let accessions = column(rows, "accessionNumber")?;
     let dates = column(rows, "filingDate")?;
@@ -395,7 +396,15 @@ fn parse_filing_rows(
                     .any(|item| matches!(item.trim(), "2.01" | "2.05"))
             });
         let form10 = form == "10" || form.starts_with("10-12B") || form.starts_with("10-12G");
-        if !(annual || quarterly || proxy || non_reliance || corporate_event_8k || form10) {
+        let recent_8k = current_report && filing_date >= current_since.as_str();
+        if !(annual
+            || quarterly
+            || proxy
+            || non_reliance
+            || corporate_event_8k
+            || recent_8k
+            || form10)
+        {
             continue;
         }
         if let Some(report_date) = report_date.as_deref().filter(|value| !value.is_empty()) {
@@ -412,7 +421,7 @@ fn parse_filing_rows(
             if annual {
                 selected.annual_missing_primary = true;
             }
-            if annual || quarterly || proxy {
+            if annual || quarterly || proxy || recent_8k {
                 selected.unresolved_filing_rows = true;
             }
             continue;
@@ -701,6 +710,27 @@ fn column_optional_items(recent: &Value, expected: usize, index: usize) -> Resul
         }
         _ => Err(Error::Source("SEC column items has invalid value".into())),
     }
+}
+
+pub(super) fn complete_request(cik: &str, accession: &str) -> Result<Request> {
+    validate_document(accession, "submission.txt")?;
+    if cik.len() != 10
+        || !cik.bytes().all(|b| b.is_ascii_digit())
+        || cik.trim_start_matches('0').is_empty()
+    {
+        return Err(Error::Invalid("expected a ten-digit nonzero CIK".into()));
+    }
+    Ok(Request {
+        dataset: Dataset::CurrentReport,
+        subject: Some(format!("cik:{cik}")),
+        service: Service::Sec,
+        endpoint: format!(
+            "Archives/edgar/data/{}/{}/{accession}.txt",
+            cik.trim_start_matches('0'),
+            accession.replace('-', "")
+        ),
+        query: Vec::new(),
+    })
 }
 
 pub(super) fn request(
@@ -1123,6 +1153,20 @@ mod current_report_tests {
         let payload = submissions("8-K", serde_json::Value::Null)?;
         let indexed = index(&payload, "0000000001", "2026-01-02", "2025-01-01")?;
         assert!(!indexed.history_complete);
+        Ok(())
+    }
+
+    #[test]
+    fn recent_earnings_and_exhibit_filings_are_indexed_without_future_leakage()
+    -> crate::error::Result<()> {
+        let payload = submissions("8-K", serde_json::json!("2.02,9.01"))?;
+        let latest = index(&payload, "0000000001", "2025-06-30", "2024-01-01")?;
+        assert_eq!(
+            latest.filings.first().and_then(|f| f.items.as_deref()),
+            Some("2.02,9.01")
+        );
+        let earlier = index(&payload, "0000000001", "2024-12-31", "2024-01-01")?;
+        assert!(earlier.filings.is_empty());
         Ok(())
     }
 

@@ -32,6 +32,11 @@ impl SecDocumentFetcher {
         })
     }
 
+    /// The complete EDGAR submission, including attached exhibits.
+    pub fn complete_submission(&mut self, cik: &str, accession: &str) -> Result<Vec<u8>> {
+        self.get(super::sec::complete_request(cik, accession)?)
+    }
+
     /// Raw primary filing document from the EDGAR archive.
     pub fn document(
         &mut self,

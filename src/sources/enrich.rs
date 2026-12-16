@@ -20,7 +20,16 @@ pub(super) fn entities(
     provider: &mut Provider,
     collector: &mut Collector,
     entities: &mut Entities,
+    full_history: bool,
 ) -> Result<()> {
+    let years = if full_history {
+        u32::try_from(policy.data.target_annual_years)
+            .map_err(|_| Error::Limit("annual filing history range".into()))?
+            .saturating_add(2)
+            .max(policy.quality.restatement_years)
+    } else {
+        policy.quality.restatement_years
+    };
     const WORKERS: usize = 8;
     parallel::collect(
         provider,
@@ -36,14 +45,12 @@ pub(super) fn entities(
                 policy,
                 provider,
                 collector,
+                full_history,
             )?;
-            let _ = sec_sources(
-                &mut work.issuer,
-                options,
-                policy.quality.restatement_years,
-                provider,
-                collector,
-            )?;
+            let _ = sec_sources(&mut work.issuer, options, years, provider, collector)?;
+            if full_history && options.sec_text == SecTextMode::Fetch {
+                fetch_current_quarter(&work.issuer, &options.as_of, provider, collector)?;
+            }
             Ok(())
         },
     )
@@ -251,6 +258,7 @@ fn annuals(
     policy: &Policy,
     provider: &mut Provider,
     collector: &mut Collector,
+    allow_shorter: bool,
 ) -> Result<()> {
     let mut merged = BTreeMap::new();
     let endpoints = [
@@ -265,7 +273,23 @@ fn annuals(
             "limit",
             policy.data.requested_annual_years.max(11).to_string(),
         ));
-        if let Some(index) = collector.fetch(provider, &request)? {
+        let mut response = collector.fetch(provider, &request)?;
+        // Some plans only allow five annual statements. Preserve the declined
+        // attempt and run the usual minimum-history tests on any shorter series.
+        if allow_shorter
+            && response.is_none()
+            && !provider.synthetic()
+            && collector.gaps.last().is_some_and(|gap| {
+                gap.dataset == dataset
+                    && gap.code == "entitlement_or_auth"
+                    && gap.detail.starts_with("HTTP 402;")
+            })
+        {
+            request.query.retain(|(key, _)| *key != "limit");
+            request.query.push(("limit", "5".into()));
+            response = collector.fetch(provider, &request)?;
+        }
+        if let Some(index) = response {
             let parsed = {
                 let (payload, gaps) = collector.payload_and_gaps(index)?;
                 fmp::statement(payload, &issuer.id, ticker, as_of, gaps)
@@ -1174,5 +1198,50 @@ fn quarterly_request_respects_filing_vintage_and_newer_annuals() -> Result<()> {
         "sec/Archives/edgar/data/123456/000012345626000001/statement.htm"
     );
     assert!(current_quarter_request(&issuer, "2027-02-02")?.is_none());
+    Ok(())
+}
+
+/// EDGAR complete submission text includes the primary document and exhibits.
+/// Retain the newest twelve per issuer and explicitly flag any uncovered rows.
+pub(super) fn current_reports(
+    issuer: &Issuer,
+    since: &str,
+    provider: &mut Provider,
+    collector: &mut Collector,
+) -> Result<()> {
+    let Some(cik) = issuer.cik.as_deref() else {
+        return Ok(());
+    };
+    let mut filings: Vec<_> = issuer
+        .filings
+        .iter()
+        .filter(|f| matches!(f.form.as_str(), "8-K" | "8-K/A") && f.filing_date.as_str() >= since)
+        .collect();
+    filings.sort_by_key(|f| std::cmp::Reverse((&f.filing_date, &f.accession)));
+    if filings.len() > 12 {
+        add_gap(
+            &mut collector.gaps,
+            Some(&issuer.id),
+            Dataset::CurrentReport,
+            "current_report_limit",
+            format!(
+                "{} current reports in window, only the newest 12 requested",
+                filings.len()
+            ),
+        )?;
+    }
+    for filing in filings.into_iter().take(12) {
+        let request = sec::complete_request(cik, &filing.accession)?;
+        let received = collector.fetch(provider, &request)?;
+        if received.is_none() {
+            add_gap(
+                &mut collector.gaps,
+                Some(&issuer.id),
+                Dataset::CurrentReport,
+                "current_report_missing",
+                format!("{} full submission unavailable", filing.accession),
+            )?;
+        }
+    }
     Ok(())
 }

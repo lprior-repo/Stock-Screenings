@@ -3477,6 +3477,7 @@ fn dataset_label(dataset: &Dataset) -> &'static str {
         Dataset::AnnualReport => "annual_report",
         Dataset::AnnualReportAmendment => "annual_report_amendment",
         Dataset::QuarterlyReport => "quarterly_report",
+        Dataset::CurrentReport => "current_report",
         Dataset::Proxy => "proxy",
         Dataset::SecTickerExchangeMap => "sec_ticker_exchange_map",
         Dataset::NasdaqListed => "nasdaq_listed",

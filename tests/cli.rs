@@ -437,3 +437,264 @@ fn roster_cross_check_covers_every_class_and_hashes_every_report()
     );
     Ok(())
 }
+
+#[test]
+fn screen_gates_all_securities_and_replays_only_archived_evidence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let root = tmp.path().join("store");
+    let snapshot = seed(&root);
+    let out = tmp.path().join("screen");
+    let args = [
+        "screen",
+        "--snapshot",
+        &snapshot,
+        "--output-dir",
+        out.to_str().ok_or("path")?,
+    ];
+    assert!(!command(&root, &args).status.success());
+    assert!(!out.exists());
+    let mut strict = args.to_vec();
+    strict.extend(["--strict", "--offline"]);
+    let screened = command(&root, &strict);
+    assert!(!screened.status.success());
+    assert!(
+        String::from_utf8_lossy(&screened.stderr).contains("screen incomplete"),
+        "{}",
+        String::from_utf8_lossy(&screened.stderr)
+    );
+    let read = |file: &str| -> Result<serde_json::Value, Box<dyn std::error::Error>> {
+        Ok(serde_json::from_slice(&fs::read(out.join(file))?)?)
+    };
+    let summary = read("summary.json")?;
+    let run = summary
+        .get("run")
+        .and_then(|s| s.as_str())
+        .ok_or("run id")?;
+    let result: screener::decision::RunResult =
+        serde_json::from_slice(&fs::read(out.join("run.json"))?)?;
+    assert_eq!(result.companies.len(), 4);
+    assert_eq!(result.members_at_or_below_trigger, 0);
+    assert_eq!(result.coverage.complete_data, 0);
+    assert!(
+        result
+            .companies
+            .iter()
+            .all(|c| c.choices.iter().all(|item| !item.eligible)
+                && c.reasons.iter().any(|r| r.starts_with("Evidence check:")))
+    );
+    let research = read("research.json")?;
+    for n in 1..=7 {
+        assert!(
+            research
+                .pointer(&format!("/securities/FULL/{n}/unanswered"))
+                .and_then(|v| v.as_array())
+                .is_some_and(|v| !v.is_empty())
+        );
+    }
+    for name in [
+        "report.md",
+        "run.csv",
+        "qualification.json",
+        "filings/index.json",
+        "valuation.json",
+        "acquisition.json",
+    ] {
+        assert!(out.join(name).is_file());
+    }
+    let index = read("audit.json")?;
+    let hash = index
+        .pointer("/reports/FULL/hash")
+        .and_then(|s| s.as_str())
+        .ok_or("hash")?;
+    fs::write(out.join(format!("checks/{hash}.json")), b"{}")?;
+    let dest = tmp.path().join("recomputed.json");
+    let replay = command(
+        &root,
+        &[
+            "replay",
+            "--run",
+            run,
+            "--output",
+            dest.to_str().ok_or("path")?,
+        ],
+    );
+    assert!(
+        replay.status.success(),
+        "{}",
+        String::from_utf8_lossy(&replay.stderr)
+    );
+    assert_eq!(fs::read(dest)?, fs::read(out.join("run.json"))?);
+    fs::rename(
+        root.join("archive/objects").join(hash),
+        tmp.path().join("missing"),
+    )?;
+    let blocked = tmp.path().join("blocked.json");
+    assert!(
+        !command(
+            &root,
+            &[
+                "replay",
+                "--run",
+                run,
+                "--output",
+                blocked.to_str().ok_or("path")?
+            ]
+        )
+        .status
+        .success()
+    );
+    assert!(!blocked.exists());
+    Ok(())
+}
+
+#[test]
+fn screen_rejects_unbounded_duplicate_or_future_requests_before_fetch()
+-> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDir::new()?;
+    let out = tmp.path().join("no-output");
+    for extra in [
+        vec!["--ticker", "BRK.B,BRK-B"],
+        vec!["--ticker", "AAPL", "--as-of", "2035-12-31"],
+        vec!["--ticker", "AAPL", "--offline"],
+        vec!["--ticker", "AAPL", "--free-sec", "--provider", "fmp"],
+    ] {
+        let mut args = vec!["screen", "--output-dir", out.to_str().ok_or("path")?];
+        args.extend(extra);
+        assert!(!command(tmp.path(), &args).status.success(), "{args:?}");
+        assert!(!out.exists());
+    }
+    Ok(())
+}
+
+#[test]
+fn parse_filing_cli_preserves_entities_amendments_and_review_before_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = TempDir::new()?;
+    let source = dir.path().join("annual.htm");
+    fs::write(
+        &source,
+        "<html><pre>Item 1A. Risk factors\nHigher rates &amp; inflation &mdash; earnings pressure.\nItem 7. Discussion\nNo change.</pre><script>Item 9. Hidden</script></html>",
+    )?;
+    let output = dir.path().join("annual.json");
+    let args = [
+        "parse-filing",
+        "--input",
+        source.to_str().ok_or("path")?,
+        "--form",
+        "10-k/a",
+        "--output",
+        output.to_str().ok_or("path")?,
+        "--strict",
+    ];
+    let run = command(dir.path(), &args);
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&fs::read(&output)?)?;
+    assert_eq!(
+        data.pointer("/items/1/item").and_then(|v| v.as_str()),
+        Some("7")
+    );
+    assert_eq!(
+        data.pointer("/lines/1").and_then(|v| v.as_str()),
+        Some("Higher rates & inflation — earnings pressure.")
+    );
+    assert!(!command(dir.path(), &args).status.success());
+    let other = dir.path().join("unverified.json");
+    let incomplete = command(
+        dir.path(),
+        &[
+            "parse-filing",
+            "--input",
+            source.to_str().ok_or("path")?,
+            "--form",
+            "8-K",
+            "--items",
+            "4.02",
+            "--output",
+            other.to_str().ok_or("path")?,
+            "--strict",
+        ],
+    );
+    assert!(!incomplete.status.success());
+    assert!(fs::read_to_string(other)?.contains("disagree on item 4.02"));
+    Ok(())
+}
+
+#[test]
+fn archived_current_report_surfaces_non_reliance_from_the_body_even_when_index_omits_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    use screener::model::{
+        AttemptState, Dataset, FetchAttempt, FilingEvidence, RawPayload, SnapshotDraft,
+    };
+    let tmp = TempDir::new()?;
+    let root = tmp.path().join("store");
+    let seed_id = seed(&root);
+    let mut store = Store::open(&root)?;
+    let mut snapshot = store.verify(&seed_id)?;
+    let mut payloads = Vec::new();
+    for reference in &snapshot.payloads {
+        payloads.push(RawPayload {
+            bytes: store.payload_bytes(&reference.hash)?,
+            reference: reference.clone(),
+        });
+    }
+    let issuer = snapshot
+        .issuers
+        .iter_mut()
+        .find(|i| i.id == "cik:0000000001")
+        .ok_or("issuer")?;
+    let accession = "0000000001-26-000099";
+    issuer.filings.push(FilingEvidence {
+        form: "8-K".into(),
+        accession: accession.into(),
+        filing_date: "2026-11-12".into(),
+        report_date: None,
+        primary_document: "current.htm".into(),
+        items: Some("2.02".into()),
+        non_reliance: false,
+        amended_annual: false,
+    });
+    let source = format!(
+        "synthetic:sec/Archives/edgar/data/1/{}/{accession}.txt",
+        accession.replace('-', "")
+    );
+    let raw=RawPayload::new(&source,Dataset::CurrentReport,Some(issuer.id.clone()),&snapshot.captured_at,
+        format!("ACCESSION NUMBER: {accession}\nCENTRAL INDEX KEY: 0000000001\n<DOCUMENT>\n<TYPE>8-K\n<FILENAME>current.htm\n<TEXT><p>Item 4.02 Non-Reliance</p><p>The statements must no longer be relied on.</p></TEXT></DOCUMENT>").into_bytes())?;
+    snapshot.attempts.push(FetchAttempt {
+        source,
+        dataset: Dataset::CurrentReport,
+        subject: Some(issuer.id.clone()),
+        state: AttemptState::Success,
+        payload_hash: Some(raw.reference.hash.clone()),
+        detail: "synthetic report".into(),
+    });
+    snapshot.payloads.push(raw.reference.clone());
+    payloads.push(raw);
+    let id = store.publish(SnapshotDraft { snapshot, payloads })?;
+    let out = tmp.path().join("review");
+    let result = command(
+        &root,
+        &[
+            "screen",
+            "--snapshot",
+            &id,
+            "--offline",
+            "--output-dir",
+            out.to_str().ok_or("path")?,
+        ],
+    );
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let index = fs::read_to_string(out.join("filings/index.json"))?;
+    assert!(index.contains("index and primary text disagree on item 4.02"));
+    let run = fs::read_to_string(out.join("run.json"))?;
+    assert!(run.contains("non-reliance notice requires reconciliation"));
+    Ok(())
+}

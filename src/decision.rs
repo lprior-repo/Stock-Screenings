@@ -1354,7 +1354,7 @@ fn display(v: &NumericValue) -> String {
         NumericValue::NotApplicable(x) => format!("n/a: {x}"),
     }
 }
-fn status_name(s: &Status) -> &'static str {
+pub fn status_name(s: &Status) -> &'static str {
     match s {
         Status::DataIncomplete => "data_incomplete",
         Status::NeedsResearch => "needs_research",
@@ -1471,6 +1471,45 @@ pub fn require_revised_filter4(
             };
         }
     }
+    recount(run, policy);
+    Ok(())
+}
+
+/// Apply the complete evidence ledger after valuation and research. Preserve
+/// hard stops and prevent any unresolved security from being actionable.
+pub fn require_source_checks(
+    run: &mut RunResult,
+    checks: &BTreeMap<String, BTreeSet<String>>,
+    policy: &Policy,
+) -> Result<()> {
+    let symbols: BTreeSet<_> = run.companies.iter().map(|c| &c.ticker).collect();
+    if symbols.len() != run.companies.len() || !symbols.into_iter().eq(checks.keys()) {
+        return Err(Error::Integrity(
+            "source checks do not cover the exact roster".into(),
+        ));
+    }
+    for company in &mut run.companies {
+        if let Some(reasons) = checks
+            .get(&company.ticker)
+            .filter(|items| !items.is_empty())
+        {
+            company
+                .reasons
+                .extend(reasons.iter().map(|r| format!("Evidence check: {r}")));
+            if !matches!(company.status, Status::Rejected | Status::Excluded) {
+                company.status = Status::DataIncomplete;
+            }
+            company.provisional_trigger = company.trigger.amount().is_some();
+            for choice in &mut company.choices {
+                choice.eligible = false;
+            }
+        }
+    }
+    recount(run, policy);
+    Ok(())
+}
+
+fn recount(run: &mut RunResult, policy: &Policy) {
     run.status_counts.clear();
     for company in &run.companies {
         let count = run
@@ -1486,7 +1525,6 @@ pub fn require_revised_filter4(
         .count();
     run.coverage = coverage(&run.companies, true);
     run.near_misses = near_misses(&run.companies, policy, true, false);
-    Ok(())
 }
 
 fn trigger_label(company: &CompanyResult) -> &'static str {

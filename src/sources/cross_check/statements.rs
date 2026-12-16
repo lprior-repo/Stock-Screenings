@@ -249,3 +249,62 @@ pub(super) fn annuals(payload: &RawPayload, ticker: &str, as_of: &str) -> Result
     }
     Ok(annuals)
 }
+
+/// Cross-statement identities use amounts from the same provider period
+/// and currency. A missing FX line is never interpreted as zero.
+pub(super) fn feed_checks(
+    get: impl Fn(&str) -> Option<Decimal>,
+) -> BTreeMap<&'static str, &'static str> {
+    let sum = |keys: &[&str]| {
+        keys.iter()
+            .try_fold(Decimal::ZERO, |n, k| n.checked_add(get(k)?))
+    };
+    let cash = get("operatingCashFlow");
+    let fcf = cash
+        .and_then(|n| n.checked_add(get("capitalExpenditure").filter(|x| *x <= Decimal::ZERO)?));
+    BTreeMap::from([
+        (
+            "gross_profit_bridge",
+            equality(get("revenue"), sum(&["grossProfit", "costOfRevenue"])),
+        ),
+        (
+            "assets_equal_claims",
+            equality(get("totalAssets"), get("totalLiabilitiesAndTotalEquity")),
+        ),
+        (
+            "balance_sheet",
+            equality(
+                get("totalAssets"),
+                sum(&["totalLiabilities", "totalEquity"]),
+            ),
+        ),
+        (
+            "net_income",
+            equality(get("netIncome"), get("cashFlowNetIncome")),
+        ),
+        (
+            "operating_cash",
+            equality(cash, get("netCashProvidedByOperatingActivities")),
+        ),
+        ("free_cash_flow", equality(fcf, get("freeCashFlow"))),
+        (
+            "cash_roll_forward",
+            equality(
+                get("cashAtEndOfPeriod"),
+                sum(&["cashAtBeginningOfPeriod", "netChangeInCash"]),
+            ),
+        ),
+        (
+            "cash_flow_bridge",
+            equality(
+                get("netChangeInCash"),
+                sum(&[
+                    "operatingCashFlow",
+                    "netCashProvidedByInvestingActivities",
+                    "netCashProvidedByFinancingActivities",
+                    "effectOfForexChangesOnCash",
+                ]),
+            ),
+        ),
+    ])
+}

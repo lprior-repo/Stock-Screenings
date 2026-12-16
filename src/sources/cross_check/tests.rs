@@ -170,3 +170,29 @@ fn annuals_preserve_signs_missing_lines_and_disputed_totals() -> Result<()> {
     assert!(statements::annuals(&payload, "XYZ", "2025-12-31").is_err());
     Ok(())
 }
+
+#[test]
+fn feed_identities_keep_zero_distinct_from_absence_and_reject_positive_capex() {
+    use rust_decimal::Decimal;
+    let get = |k: &str| match k {
+        "operatingCashFlow" => Some(Decimal::TEN),
+        "netCashProvidedByInvestingActivities" | "netCashProvidedByFinancingActivities" => {
+            Some(Decimal::ZERO)
+        }
+        "netChangeInCash" => Some(Decimal::TEN),
+        "capitalExpenditure" => Some(Decimal::ONE),
+        "freeCashFlow" => Some(Decimal::from(11)),
+        _ => None,
+    };
+    let missing = statements::feed_checks(get);
+    assert_eq!(missing.get("cash_flow_bridge"), Some(&"unavailable"));
+    assert_eq!(missing.get("free_cash_flow"), Some(&"unavailable"));
+    let zero = statements::feed_checks(|key| {
+        if key == "effectOfForexChangesOnCash" {
+            Some(Decimal::ZERO)
+        } else {
+            get(key)
+        }
+    });
+    assert_eq!(zero.get("cash_flow_bridge"), Some(&"matched"));
+}

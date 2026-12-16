@@ -63,6 +63,8 @@ struct Frozen {
     extraction: Vec<ArtifactRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     filter4: Option<FrozenFilter4>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    audit: Option<super::screen_cmd::Audit>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,7 +98,7 @@ struct OwnerEntry {
     answer: String,
 }
 
-fn text_file(path: &Path, max: u64) -> Result<String> {
+pub(super) fn text_file(path: &Path, max: u64) -> Result<String> {
     let mut out = Vec::new();
     File::open(path)?
         .take(max.saturating_add(1))
@@ -539,8 +541,9 @@ struct RunOptions<'a> {
     note: Option<String>,
     cycle_path: Option<&'a Path>,
     f4_context: Option<&'a Path>,
+    audit: Option<super::screen_cmd::Audit>,
 }
-fn freeze(root: &Path, store: &Store, options: RunOptions<'_>) -> Result<()> {
+fn freeze(root: &Path, store: &Store, options: RunOptions<'_>) -> Result<String> {
     let RunOptions {
         id,
         policy_path,
@@ -549,6 +552,7 @@ fn freeze(root: &Path, store: &Store, options: RunOptions<'_>) -> Result<()> {
         note,
         cycle_path,
         f4_context,
+        audit,
     } = options;
     let snap = store.verify(id)?;
     let policy = match policy_path {
@@ -562,7 +566,8 @@ fn freeze(root: &Path, store: &Store, options: RunOptions<'_>) -> Result<()> {
             Ok(serde_json::from_slice(&super::read_bounded(path)?)?)
         })
         .transpose()?;
-    let run_revised_filter4 = f4_context.is_some() || snap.mode == model::SnapshotMode::Live;
+    let run_revised_filter4 =
+        audit.is_some() || f4_context.is_some() || snap.mode == model::SnapshotMode::Live;
     let reg = if let Some(path) = framework {
         QuestionRegistry::from_toml_with_framework(&registry, &text_file(path, 1024 * 1024)?)?
     } else {
@@ -636,6 +641,7 @@ fn freeze(root: &Path, store: &Store, options: RunOptions<'_>) -> Result<()> {
         owners,
         extraction,
         filter4,
+        audit,
     };
     let result = engine::compute(store, &archive, &snap, &inputs)?;
     let previous = archive.current(ArtifactKind::Run, "reports")?;
@@ -653,7 +659,61 @@ fn freeze(root: &Path, store: &Store, options: RunOptions<'_>) -> Result<()> {
         receipt.hash,
         decision::summary(&saved.result)?,
         changes.map_or_else(|| "first run".into(), |n| n.to_string())
-    ))
+    ))?;
+    Ok(receipt.hash)
+}
+
+pub(super) struct ScreenRun {
+    pub id: String,
+    pub result: RunResult,
+    pub valuation: screener::filter4::F4Run,
+    pub owners: BTreeMap<(String, String), String>,
+    pub cycle: BTreeMap<String, String>,
+}
+
+pub(super) fn screen(
+    root: &Path,
+    store: &Store,
+    snapshot: &model::Snapshot,
+    id: &str,
+    options: &super::screen_cmd::Options,
+    audit: super::screen_cmd::Audit,
+) -> Result<ScreenRun> {
+    let run_id = freeze(
+        root,
+        store,
+        RunOptions {
+            id,
+            policy_path: None,
+            registry_path: &options.registry,
+            framework: Some(&options.framework),
+            note: None,
+            cycle_path: options.cycle_answers.as_deref(),
+            f4_context: options.f4_context.as_deref(),
+            audit: Some(audit),
+        },
+    )?;
+    let archive = Archive::open_read_only(root)?;
+    let saved = get_run(&archive, &run_id)?;
+    let result = engine::compute(store, &archive, snapshot, &saved.inputs)?;
+    if result != saved.result {
+        return Err(Error::Integrity(
+            "screen replay disagrees with saved result".into(),
+        ));
+    }
+    let policy: Policy = toml::from_str(&saved.inputs.policy)?;
+    let f4 = saved
+        .inputs
+        .filter4
+        .as_ref()
+        .ok_or_else(|| Error::Integrity("missing valuation".into()))?;
+    Ok(ScreenRun {
+        id: run_id,
+        valuation: engine::valuation(&archive, snapshot, &result, &policy, f4)?,
+        owners: engine::owners(&archive, &saved.inputs.owners)?,
+        cycle: saved.inputs.cycle_answers,
+        result,
+    })
 }
 
 fn limited_rows<T: Serialize>(rows: &[T]) -> Result<()> {
@@ -691,8 +751,10 @@ pub(super) fn execute(root: &Path, store: &Store, cmd: Command) -> Result<()> {
                 note: cycle_note,
                 cycle_path: cycle_answers.as_deref(),
                 f4_context: f4_context.as_deref(),
+                audit: None,
             },
-        ),
+        )
+        .map(|_| ()),
         Command::Pack {
             run,
             ticker,

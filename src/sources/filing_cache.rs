@@ -123,6 +123,7 @@ fn is_primary_filing(dataset: &Dataset, source: &str) -> bool {
             | Dataset::Proxy
             | Dataset::AnnualReportAmendment
             | Dataset::QuarterlyReport
+            | Dataset::CurrentReport
     ) && source.starts_with("sec/Archives/edgar/data/")
 }
 

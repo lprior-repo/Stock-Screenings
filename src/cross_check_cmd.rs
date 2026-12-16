@@ -105,45 +105,7 @@ pub(super) fn run(root: &Path, options: Options) -> Result<()> {
         None
     } else {
         let (report, bodies) = cross_check::public_report(&policy, &as_of, &ticker)?;
-        for check in &report.macro_checks {
-            if !matches!(check.status, "matched" | "single_source") {
-                blockers.insert(format!("{} {}", check.series, check.status));
-            }
-            if let Some(date) = &check.latest_date {
-                let stale = if check.series == "CPIAUCSL" {
-                    let format =
-                        time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
-                            .map_err(|_| Error::Invalid("date format".into()))?;
-                    let parse = |s: &str| {
-                        time::Date::parse(s, &format)
-                            .map_err(|_| Error::Invalid("invalid CPI date".into()))
-                    };
-                    parse(&as_of)?
-                        .to_julian_day()
-                        .saturating_sub(parse(date)?.to_julian_day())
-                        > 90
-                } else {
-                    !screener::calendar::price_age(date, &as_of)
-                        .is_ok_and(|n| n <= policy.data.oldest_price_trading_days)
-                };
-                if stale {
-                    blockers.insert(format!("{} stale", check.series));
-                }
-            }
-        }
-        if report.nasdaq_close_last.is_none() {
-            blockers.insert("Nasdaq exact close unavailable".into());
-        }
-        if report.nasdaq_annuals.is_empty() {
-            blockers.insert("Nasdaq financials unavailable".into());
-        }
-        for annual in &report.nasdaq_annuals {
-            for (name, status) in &annual.arithmetic {
-                if *status != "matched" {
-                    blockers.insert(format!("{} {name} {status}", annual.period_end));
-                }
-            }
-        }
+        public_blockers(&report, &policy, &as_of, &mut blockers)?;
         Some((report, bodies))
     };
     let snapshot_checks = archived
@@ -251,6 +213,53 @@ fn roster(store: &Store, snapshot: &model::Snapshot, options: &Options) -> Resul
     ))?;
     if options.strict && blocked > 0 {
         return Err(Error::Invalid("roster blockers recorded".into()));
+    }
+    Ok(())
+}
+
+pub(super) fn public_blockers(
+    report: &cross_check::PublicReport,
+    policy: &policy::Policy,
+    as_of: &str,
+    blockers: &mut BTreeSet<String>,
+) -> Result<()> {
+    for check in &report.macro_checks {
+        if !matches!(check.status, "matched" | "single_source") {
+            blockers.insert(format!("{} {}", check.series, check.status));
+        }
+        if let Some(date) = &check.latest_date {
+            let stale = if check.series == "CPIAUCSL" {
+                let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
+                    .map_err(|_| Error::Invalid("date format".into()))?;
+                let parse = |s: &str| {
+                    time::Date::parse(s, &format)
+                        .map_err(|_| Error::Invalid("invalid CPI date".into()))
+                };
+                parse(as_of)?
+                    .to_julian_day()
+                    .saturating_sub(parse(date)?.to_julian_day())
+                    > 90
+            } else {
+                !screener::calendar::price_age(date, as_of)
+                    .is_ok_and(|n| n <= policy.data.oldest_price_trading_days)
+            };
+            if stale {
+                blockers.insert(format!("{} stale", check.series));
+            }
+        }
+    }
+    if report.nasdaq_close_last.is_none() {
+        blockers.insert("Nasdaq exact close unavailable".into());
+    }
+    if report.nasdaq_annuals.is_empty() {
+        blockers.insert("Nasdaq financials unavailable".into());
+    }
+    for annual in &report.nasdaq_annuals {
+        for (name, status) in &annual.arithmetic {
+            if *status != "matched" {
+                blockers.insert(format!("{} {name} {status}", annual.period_end));
+            }
+        }
     }
     Ok(())
 }

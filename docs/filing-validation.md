@@ -1,0 +1,23 @@
+# Filing parser validation sample
+
+The table records one run on public filing copies from [edgartools](https://github.com/dgunning/edgartools/tree/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b). The links point to the tested revision. Use the original bytes of each linked file and compare the input SHA-256 before comparing counts. For HTML, pass the form in the second column to `parse-filing`. The two text submissions include their own form tags.
+
+These are observed parser outputs. Agreement across parser versions cannot establish that every number, heading or exhibit is correct. All 13 primary HTML documents retained the same selected item codes, line boundaries and iXBRL facts when the HTML renderer switched to html5ever. Six standalone 8-Ks mention Item 9.01 without embedded exhibits. Both text files declared more documents than the number of enclosed blocks. The parser flagged the mismatch and retained the available documents. The ABVC submission included Items 2.02, 4.02, 7.01 and 9.01 and an EX-99.1 earnings release.
+
+| Input | Form | Items | Inline facts | Issues | SHA-256 |
+| --- | --- | ---: | ---: | ---: | --- |
+| [1442999-8-k-2025-06-30.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/tests/fixtures/html/1442999/8k/1442999-8-k-2025-06-30.html) | 8-K | 5 | 19 | 1 | `ab271482ea4d2e64d803fbdc4907a9b03a7a8bd70922832fc59af86ddd643734` |
+| [1800Flowers.8-K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/1800Flowers.8-K.html) | 8-K | 1 | 22 | 0 | `86702b7e1dcc69a59ad08225af9c66f73eb607ce54ba4fb26d703bbb5db0d4ab` |
+| [1998387-8-k-2025-06-30.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/tests/fixtures/html/1998387/8k/1998387-8-k-2025-06-30.html) | 8-K | 4 | 22 | 1 | `b06d7a37aa3784ebe0cc372c603ea5f6c85c54421a358ebecc159545f76cc5f2` |
+| [744452-8-k-2025-06-30.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/tests/fixtures/html/744452/8k/744452-8-k-2025-06-30.html) | 8-K | 4 | 22 | 1 | `63de3fd12df064321be15a0920e66bc7ff5a645846b28832a376ff0c1657ec2b` |
+| [Apple.10-K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/html/Apple.10-K.html) | 10-K | 23 | 1127 | 0 | `ba4222c4fbd8ddfbd63982bcef63ffefba232bf079a89d628418be5f10935af0` |
+| [BuckleInc.8-K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/html/BuckleInc.8-K.html) | 8-K | 2 | 22 | 1 | `cac05144808e18cdb8817603e0283765cc30772fabf6d4201d24a9a30ab5276f` |
+| [NextPoint.8K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/NextPoint.8K.html) | 8-K | 1 | 21 | 0 | `93643746ccc93d935160a90958085d3007eaf5339c40d3792e8634f602d19748` |
+| [Nvidia.10-K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/html/Nvidia.10-K.html) | 10-K | 22 | 1396 | 0 | `e87d82649d5241850776122abf604ea7c731f78d974a22323cace913af4dc836` |
+| [Oracle.10-K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/html/Oracle.10-K.html) | 10-K | 21 | 2017 | 0 | `4c7ede9e1c3c12a2c4fe7b246b10408c1332eb3016c8dbd10a569a25f0462133` |
+| [Oracle.8-K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/html/Oracle.8-K.html) | 8-K | 1 | 24 | 0 | `19b55e75bc4c4e1f730174029f66bb9d34fade5ef7c2ed6aed2ec65b9614e185` |
+| [afcgamma.8K.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/afcgamma.8K.html) | 8-K | 3 | 24 | 1 | `206e8faf3cc8a2739e0f6e8ef45cfebe1217db6608bf722847ea998b9913beb8` |
+| [form8K.Blackrock.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/form8K.Blackrock.html) | 8-K | 1 | 25 | 0 | `fcb28f26500753cab27649417efdb8b5683069096e24be6d48c3afa43e2bb986` |
+| [form8k.Nordstrom.html](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/form8k.Nordstrom.html) | 8-K | 2 | 24 | 1 | `45f3f23d07c7e302024ae450c353513e759f7ca80da66d370e67fdfd9ba78587` |
+| [0000943374-24-000509.txt](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/sgml/0000943374-24-000509.txt) | 8-K | 1 | 23 | 1 | `521de6ce26894f75f215215cbea9746932d5093908bfc45688b93e10cf43f394` |
+| [0001213900-25-032135.txt](https://github.com/dgunning/edgartools/blob/2f1d7a1f3755f1bcaf3d39cbd4e287a7d9f7db9b/data/sgml/0001213900-25-032135.txt) | 8-K | 4 | 22 | 1 | `45e71f68f4eefdf7e67ea64e53cd0f7231df59938758f17caa6e07a4bc7dc4a3` |

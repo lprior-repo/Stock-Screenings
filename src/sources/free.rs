@@ -144,7 +144,7 @@ fn acquire(
     })
 }
 
-fn capture_live_inputs(
+pub(super) fn capture_live_inputs(
     options: &RefreshOptions,
     policy: &Policy,
     provider: &mut Provider,
