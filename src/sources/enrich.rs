@@ -892,13 +892,17 @@ pub(super) fn free_macro_series(
         (Dataset::TreasuryYield, "DGS3MO", 400_i64),
         (Dataset::TreasuryYield, "DTB3", 400_i64),
     ];
-    macro_series_for(
+    let mut series = macro_series_for(
         options,
         policy.data.max_attempts,
         provider,
         collector,
         &requested,
-    )
+    )?;
+    if !provider.synthetic() {
+        super::cross_check::check_macro(&options.as_of, provider, collector, &mut series)?;
+    }
+    Ok(series)
 }
 
 fn macro_series_for(
@@ -924,20 +928,26 @@ fn fetch_macro_series(
     collector: &mut Collector,
     (dataset, id, days): (Dataset, &str, i64),
 ) -> Result<MacroSeries> {
-    let request = Request {
-        dataset: dataset.clone(),
-        subject: Some(id.into()),
-        service: Service::Fred,
-        endpoint: "fred/series/observations".into(),
-        query: vec![
-            ("series_id", id.into()),
-            ("file_type", "json".into()),
-            ("observation_start", offset_date(&options.as_of, days)?),
-            ("observation_end", options.as_of.clone()),
-            ("limit", fred::MAX_OBSERVATIONS.to_string()),
-            ("sort_order", "asc".into()),
-            ("units", "lin".into()),
-        ],
+    let use_csv = provider.needs_public_fred();
+    let start = offset_date(&options.as_of, days)?;
+    let request = if use_csv {
+        public_fred_request(dataset, id)
+    } else {
+        Request {
+            dataset,
+            subject: Some(id.into()),
+            service: Service::Fred,
+            endpoint: "fred/series/observations".into(),
+            query: vec![
+                ("series_id", id.into()),
+                ("file_type", "json".into()),
+                ("observation_start", start.clone()),
+                ("observation_end", options.as_of.clone()),
+                ("limit", fred::MAX_OBSERVATIONS.to_string()),
+                ("sort_order", "asc".into()),
+                ("units", "lin".into()),
+            ],
+        }
     };
     let mut parsed = MacroSeries {
         series_id: id.into(),
@@ -946,7 +956,11 @@ fn fetch_macro_series(
     if let Some(index) = collector.fetch(provider, &request)? {
         let result = {
             let (payload, gaps) = collector.payload_and_gaps(index)?;
-            fred::series(payload, id, &options.as_of, gaps)
+            if use_csv {
+                fred::public_csv(payload, id, &start, &options.as_of, gaps)
+            } else {
+                fred::series(payload, id, &options.as_of, gaps)
+            }
         };
         match result {
             Ok(observations) => parsed = observations,
@@ -956,7 +970,17 @@ fn fetch_macro_series(
     Ok(parsed)
 }
 
-fn offset_date(as_of: &str, days: i64) -> Result<String> {
+pub(super) fn public_fred_request(dataset: Dataset, id: &str) -> Request {
+    Request {
+        dataset,
+        subject: Some(id.into()),
+        service: Service::Public(super::transport::PublicFeed::FredCsv),
+        endpoint: "graph/fredgraph.csv".into(),
+        query: vec![("id", id.into())],
+    }
+}
+
+pub(super) fn offset_date(as_of: &str, days: i64) -> Result<String> {
     let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
         .map_err(|_| Error::Invalid("date format".into()))?;
     let date =

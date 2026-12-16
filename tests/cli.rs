@@ -336,3 +336,104 @@ fn unconfigured_live_refresh_archives_failure_without_empty_snapshot() {
             .is_some()
     );
 }
+
+#[test]
+fn cross_check_writes_offline_evidence_before_strict_failure()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let root = temp.path().join("store");
+    let id = seed(&root);
+    let out = temp.path().join("audit");
+    let args = [
+        "cross-check",
+        "--ticker",
+        "FULL",
+        "--snapshot",
+        &id,
+        "--output-dir",
+        out.to_str().ok_or("path")?,
+    ];
+    assert!(!command(&root, &args).status.success());
+    assert!(!out.exists());
+    let mut strict = args.to_vec();
+    strict.extend(["--offline", "--strict"]);
+    let result = command(&root, &strict);
+    assert!(!result.status.success());
+    let bytes = fs::read(out.join("report.json"))?;
+    let report: serde_json::Value = serde_json::from_slice(&bytes)?;
+    assert_eq!(
+        report.get("snapshot").and_then(|v| v.as_str()),
+        Some(id.as_str())
+    );
+    assert!(report.get("public").is_some_and(|v| v.is_null()));
+    assert_eq!(
+        report
+            .pointer("/snapshot_checks/annuals/0/fields/revenue/status")
+            .and_then(|v| v.as_str()),
+        Some("matched")
+    );
+    assert_eq!(
+        report
+            .pointer("/snapshot_checks/annuals/1/fields/revenue/status")
+            .and_then(|v| v.as_str()),
+        Some("unavailable")
+    );
+    assert!(
+        report
+            .get("blockers")
+            .and_then(|v| v.as_array())
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert!(!command(&root, &strict).status.success());
+    assert_eq!(fs::read(out.join("report.json"))?, bytes);
+    Ok(())
+}
+
+#[test]
+fn roster_cross_check_covers_every_class_and_hashes_every_report()
+-> Result<(), Box<dyn std::error::Error>> {
+    let temp = TempDir::new()?;
+    let root = temp.path().join("store");
+    let id = seed(&root);
+    let out = temp.path().join("roster");
+    let args = [
+        "cross-check",
+        "--all",
+        "--snapshot",
+        &id,
+        "--output-dir",
+        out.to_str().ok_or("path")?,
+    ];
+    assert!(!command(&root, &args).status.success());
+    assert!(!out.exists());
+    let mut offline = args.to_vec();
+    offline.push("--offline");
+    let result = command(&root, &offline);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(out.join("report.json"))?)?;
+    let members = manifest
+        .get("members")
+        .and_then(|v| v.as_array())
+        .ok_or("members")?;
+    assert_eq!(members.len(), 4);
+    let mut tickers = std::collections::BTreeSet::new();
+    for m in members {
+        let bytes = fs::read(out.join(m.get("file").and_then(|v| v.as_str()).ok_or("file")?))?;
+        assert_eq!(
+            m.get("sha256").and_then(|v| v.as_str()),
+            Some(screener::model::sha256(&bytes).as_str())
+        );
+        let report: serde_json::Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(m.get("ticker"), report.get("ticker"));
+        tickers.insert(m.get("ticker").and_then(|v| v.as_str()).ok_or("ticker")?);
+    }
+    assert_eq!(
+        tickers,
+        std::collections::BTreeSet::from(["FULL", "SHORT", "SYN.A", "SYN.B"])
+    );
+    Ok(())
+}

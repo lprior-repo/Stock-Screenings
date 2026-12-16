@@ -1,0 +1,598 @@
+//! Bound comparisons to the verified issuer, accession, reporting period and
+//! units. Report missing evidence, including where facts are derived.
+use rust_decimal::Decimal;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::{PublicReport, statements};
+use crate::{
+    dossier::{
+        ixbrl::parse_ixbrl,
+        types::{FactKind, IxbrlDocument, XbrlPeriod},
+    },
+    error::{Error, Result},
+    market_evidence_store::{PriceBasis, ProviderState, StoredCapture},
+    model::{
+        AttemptState, Dataset, Issuer, PayloadRef, RawPayload, SecAnnualRecord, SecFactState,
+        SecFactValue, Security, Snapshot,
+    },
+    store::Store,
+};
+
+type Blockers = BTreeSet<String>;
+const FIELDS: &[&str] = &[
+    "revenue",
+    "operatingIncome",
+    "netIncome",
+    "weightedAverageShsOutDil",
+    "operatingCashFlow",
+    "capitalExpenditure",
+    "totalAssets",
+    "totalLiabilities",
+    "cashAndCashEquivalents",
+    "totalStockholdersEquity",
+    "totalCurrentAssets",
+    "totalCurrentLiabilities",
+    "totalDebt",
+];
+
+/// Build once per verified snapshot. Only successful, issuer-attributed
+/// receipts participate. The input snapshot owns all document metadata.
+pub struct ArchiveIndex<'a> {
+    snapshot: &'a Snapshot,
+    issuers: BTreeMap<&'a str, &'a Issuer>,
+    securities: BTreeMap<&'a str, &'a Security>,
+    documents: BTreeMap<&'a str, Vec<&'a PayloadRef>>,
+}
+
+impl<'a> ArchiveIndex<'a> {
+    pub fn new(snapshot: &'a Snapshot) -> Self {
+        let relevant = |d: &Dataset| {
+            matches!(
+                d,
+                Dataset::AnnualReport | Dataset::AnnualReportAmendment | Dataset::SecCompanyFacts
+            )
+        };
+        let successes = snapshot
+            .attempts
+            .iter()
+            .filter(|a| a.state == AttemptState::Success && relevant(&a.dataset))
+            .filter_map(|a| {
+                Some((
+                    a.subject.as_deref()?,
+                    &a.dataset,
+                    &a.source,
+                    a.payload_hash.as_ref()?,
+                ))
+            })
+            .collect::<BTreeSet<_>>();
+        let mut documents = BTreeMap::<_, Vec<_>>::new();
+        for p in &snapshot.payloads {
+            if relevant(&p.dataset)
+                && let Some(id) = p.subject.as_deref()
+                && successes.contains(&(id, &p.dataset, &p.source, &p.hash))
+            {
+                documents.entry(id).or_default().push(p);
+            }
+        }
+        Self {
+            snapshot,
+            documents,
+            issuers: snapshot
+                .issuers
+                .iter()
+                .map(|i| (i.id.as_str(), i))
+                .collect(),
+            securities: snapshot
+                .securities
+                .iter()
+                .map(|s| (s.ticker.as_str(), s))
+                .collect(),
+        }
+    }
+}
+
+fn annual_document<'a>(
+    s: &Snapshot,
+    docs: &[&'a PayloadRef],
+    issuer: &Issuer,
+    year: &SecAnnualRecord,
+) -> Option<&'a PayloadRef> {
+    let cik = issuer.cik.as_deref()?;
+    let filing = issuer.filings.iter().find(|f| {
+        f.accession == year.accession
+            && f.filing_date == year.filing_date
+            && f.filing_date <= s.as_of
+            && f.form == year.form
+    })?;
+    let suffix = format!(
+        "sec/Archives/edgar/data/{}/{}/{}",
+        cik.trim_start_matches('0'),
+        year.accession.replace('-', ""),
+        filing.primary_document
+    );
+    let mut candidates = docs.iter().copied().filter(|p| {
+        p.subject.as_deref() == Some(issuer.id.as_str())
+            && matches!(
+                p.dataset,
+                Dataset::AnnualReport | Dataset::AnnualReportAmendment
+            )
+            && p.source.strip_prefix("synthetic:").unwrap_or(&p.source) == suffix
+    });
+    let p = candidates.next()?;
+    candidates.all(|other| other.hash == p.hash).then_some(p)
+}
+
+fn inline(
+    doc: &IxbrlDocument,
+    cik: &str,
+    end: &str,
+    field: &str,
+    fact: &SecFactValue,
+) -> Option<(Decimal, String)> {
+    if doc.truncated
+        || fact.locations.is_empty()
+        || fact.state != SecFactState::Value
+        || fact
+            .locations
+            .iter()
+            .any(|p| !p.starts_with("/facts/us-gaap/"))
+    {
+        return None;
+    }
+    let tags = &fact.concepts;
+    if field == "totalDebt" {
+        // Compare the exact three-component formula only. A single reported
+        // total or a financing-note bridge has a different scope.
+        if tags.len() != 3
+            || ![
+                "LongTermDebtCurrent",
+                "LongTermDebtNoncurrent",
+                "ShortTermBorrowings",
+            ]
+            .iter()
+            .all(|tag| tags.iter().any(|v| v == tag))
+        {
+            return None;
+        }
+        let mut total = Decimal::ZERO;
+        let mut ids = Vec::new();
+        for tag in tags {
+            let (n, id) = inline_concept(doc, cik, end, field, fact, tag)?;
+            total = total.checked_add(n)?;
+            ids.push(id);
+        }
+        return Some((total, ids.join(",")));
+    }
+    let [tag] = tags.as_slice() else {
+        return None;
+    };
+    inline_concept(doc, cik, end, field, fact, tag)
+}
+
+fn inline_concept(
+    doc: &IxbrlDocument,
+    cik: &str,
+    end: &str,
+    field: &str,
+    fact: &SecFactValue,
+    tag: &str,
+) -> Option<(Decimal, String)> {
+    let path = format!("/facts/us-gaap/{tag}/units/{}/", fact.unit);
+    if tag.is_empty() || !fact.locations.iter().any(|v| v.starts_with(&path)) {
+        return None;
+    }
+    let unit = match fact.unit.as_str() {
+        "USD" => "iso4217:USD",
+        "shares" => "xbrli:shares",
+        _ => return None,
+    };
+    let mut found: Option<(Decimal, String)> = None;
+    for item in &doc.facts {
+        if item.kind != FactKind::NonFraction || item.concept.strip_prefix("us-gaap:") != Some(tag)
+        {
+            continue;
+        }
+        let Some(ctx) = doc.contexts.get(&item.context_ref) else {
+            continue;
+        };
+        if !ctx.dimensions.is_empty()
+            || ctx.has_typed_dimension
+            || !matches!(
+                ctx.entity_scheme.as_str(),
+                "http://www.sec.gov/CIK" | "https://www.sec.gov/CIK"
+            )
+            || ctx.entity_id.trim_start_matches('0') != cik.trim_start_matches('0')
+        {
+            continue;
+        }
+        match (&ctx.period, &fact.start_date) {
+            (XbrlPeriod::Instant { date }, None) if date == end => {}
+            (XbrlPeriod::Duration { start, end: date }, Some(from))
+                if date == end && start == from => {}
+            _ => continue,
+        }
+        if doc.units.get(item.unit_ref.as_ref()?)?.as_str() != unit {
+            continue;
+        }
+        let amount = item.amount?;
+        let n = if field == "capitalExpenditure" {
+            Decimal::ZERO.checked_sub(amount)?
+        } else {
+            amount
+        };
+        if found.as_ref().is_some_and(|(prior, _)| *prior != n) {
+            return None;
+        }
+        found = Some((n, ctx.id.clone()));
+    }
+    found
+}
+
+fn mapped_years(
+    store: &Store,
+    s: &Snapshot,
+    issuer: &Issuer,
+    docs: &[&PayloadRef],
+) -> Result<Vec<SecAnnualRecord>> {
+    let Some(cik) = issuer.cik.as_deref() else {
+        return Ok(vec![]);
+    };
+    let mut candidates = docs.iter().copied().filter(|p| {
+        p.dataset == Dataset::SecCompanyFacts && p.subject.as_deref() == Some(issuer.id.as_str())
+    });
+    let Some(p) = candidates.next() else {
+        return Ok(vec![]);
+    };
+    if candidates.any(|other| other.hash != p.hash) {
+        return Err(Error::Integrity(
+            "conflicting Company Facts payloads".into(),
+        ));
+    }
+    let payload = RawPayload {
+        reference: p.clone(),
+        bytes: store.payload_bytes(&p.hash)?,
+    };
+    Ok(
+        super::super::map_companyfacts_annual(&payload, cik, &issuer.filings, &s.as_of)?
+            .sec_annuals,
+    )
+}
+
+fn financials(
+    store: &Store,
+    docs: &[&PayloadRef],
+    s: &Snapshot,
+    issuer: &Issuer,
+    public: Option<&PublicReport>,
+    blockers: &mut Blockers,
+) -> Result<Vec<Value>> {
+    let sec_basis = s.financial_basis.is_some();
+    let mapped;
+    let years = if sec_basis {
+        &issuer.sec_annuals
+    } else {
+        mapped = mapped_years(store, s, issuer, docs)?;
+        &mapped
+    };
+    let mut periods: BTreeSet<&str> = if sec_basis {
+        years.iter().map(|y| y.period_end.as_str()).collect()
+    } else {
+        issuer
+            .annuals
+            .iter()
+            .map(|y| y.period_end.as_str())
+            .collect()
+    };
+    if let Some(feed) = public {
+        periods.extend(feed.nasdaq_annuals.iter().map(|y| y.period_end.as_str()));
+    }
+    if periods.is_empty() {
+        blockers.insert("snapshot annuals unavailable".into());
+    }
+    if years.is_empty() {
+        blockers.insert("SEC annuals unavailable".into());
+    }
+    let mut results = Vec::new();
+    for end in periods.into_iter().rev() {
+        let mut candidates = years
+            .iter()
+            .filter(|y| y.period_end == end && y.period_end <= s.as_of && y.filing_date <= s.as_of);
+        let sec = candidates.next();
+        if candidates.next().is_some() {
+            return Err(Error::Integrity("duplicate SEC period".into()));
+        }
+        let feed = issuer
+            .annuals
+            .iter()
+            .find(|y| y.period_end == end && y.period_end <= s.as_of && y.currency == "USD");
+        let reference = sec.and_then(|y| annual_document(s, docs, issuer, y));
+        let document = reference
+            .map(|r| store.payload_bytes(&r.hash))
+            .transpose()?
+            .map(|body| parse_ixbrl(&body));
+        let doc = document.as_ref().and_then(|d| d.as_ref().ok());
+        let sec_field = |name: &str| sec.filter(|y| y.currency == "USD")?.fields.get(name);
+        let sec_amount = |name: &str| {
+            sec_field(name)
+                .filter(|f| {
+                    f.state == SecFactState::Value
+                        && f.unit
+                            == if name == "weightedAverageShsOutDil" {
+                                "shares"
+                            } else {
+                                "USD"
+                            }
+                })?
+                .amount
+        };
+        let primary = |name: &str| {
+            if sec_basis {
+                sec_amount(name)
+            } else {
+                feed?.fields.get(name)?.amount()
+            }
+        };
+        let mut fields = BTreeMap::new();
+        for &field in FIELDS {
+            let fact = sec_field(field);
+            let inline_value = doc
+                .zip(fact)
+                .and_then(|(doc, f)| inline(doc, issuer.cik.as_deref()?, end, field, f));
+            let amount = primary(field);
+            let comparator = if sec_basis {
+                inline_value.as_ref().map(|v| v.0)
+            } else {
+                sec_amount(field)
+            };
+            let status = if fact.is_some_and(|f| f.state == SecFactState::Conflict)
+                || inline_value
+                    .as_ref()
+                    .zip(sec_amount(field))
+                    .is_some_and(|(v, n)| v.0 != n)
+            {
+                "conflict"
+            } else {
+                statements::equality(amount, comparator)
+            };
+            if status != "matched" {
+                blockers.insert(format!("{end} {status} annual fields"));
+            }
+            fields.insert(field,json!({"status":status,"snapshot":amount,"sec":sec_amount(field),
+                "inline":inline_value,"unit":fact.map(|f|&f.unit),"concepts":fact.map(|f|&f.concepts),
+                "locations":fact.map(|f|&f.locations),"reason":fact.and_then(|f|f.reason.as_ref())}));
+        }
+        let ratios = statements::ratios(primary);
+        let mut comparison = BTreeMap::new();
+        if let Some(annual) =
+            public.and_then(|p| p.nasdaq_annuals.iter().find(|a| a.period_end == end))
+        {
+            for (key, value) in &ratios {
+                let status =
+                    statements::equality(*value, annual.ratios.get(key).copied().flatten());
+                if status != "matched" {
+                    blockers.insert(format!("{end} {status} Nasdaq ratios"));
+                }
+                comparison.insert(key, status);
+            }
+        }
+        results.push(json!({"period_end":end,"accession":sec.map(|y|&y.accession),
+            "companyfacts_sha256":sec.map(|y|&y.payload_hash),"filing":reference,
+            "filing_parse_error":document.as_ref().and_then(|d|d.as_ref().err()).map(ToString::to_string),
+            "fields":fields,"ratios":ratios,"nasdaq_ratio_checks":comparison}));
+    }
+    Ok(results)
+}
+
+fn session_close(security: &Security, as_of: &str) -> Option<Decimal> {
+    // Same-session comparisons do not require a historical split conversion.
+    security.price.amount().filter(|n| {
+        *n > Decimal::ZERO
+            && security.price_unit() == Some("USD_per_share")
+            && security.price_date.as_deref() == Some(as_of)
+            && crate::calendar::price_age(as_of, as_of).is_ok()
+    })
+}
+
+/// Each provider is checked separately. Preserve exact differences even if
+/// two decimal strings round to the same cent.
+pub fn receipt_checks(
+    receipt: &StoredCapture,
+    snapshot: Option<&Snapshot>,
+    public: Option<&PublicReport>,
+    blockers: &mut Blockers,
+) -> Result<Vec<Value>> {
+    let capture = &receipt.capture;
+    if public.is_some_and(|p| p.ticker != capture.symbol || p.as_of != capture.as_of)
+        || snapshot.is_some_and(|s| s.as_of != capture.as_of)
+    {
+        return Err(Error::Invalid("market receipt scope mismatch".into()));
+    }
+    let security = snapshot
+        .map(|s| {
+            s.securities
+                .iter()
+                .find(|sec| sec.ticker == capture.symbol)
+                .ok_or_else(|| Error::NotFound("receipt ticker not in snapshot".into()))
+        })
+        .transpose()?;
+    let mut rows = Vec::new();
+    for provider in &capture.providers {
+        let price = match provider.prices.as_slice() {
+            [row]
+                if provider.state == ProviderState::Success
+                    && row.date == capture.as_of
+                    && row.request_symbol == capture.symbol
+                    && row.currency.as_deref() == Some("USD")
+                    && row.raw_usd_close_usable
+                    && row.basis == PriceBasis::Raw =>
+            {
+                row.close.filter(|v| *v > Decimal::ZERO)
+            }
+            _ => None,
+        };
+        let frozen =
+            security.map(|sec| statements::equality(session_close(sec, &capture.as_of), price));
+        let nasdaq = public.map(|p| statements::equality(p.nasdaq_close_last, price));
+        if price.is_none()
+            || [frozen, nasdaq]
+                .into_iter()
+                .flatten()
+                .any(|v| v != "matched")
+            || !provider.conflicts.is_empty()
+        {
+            blockers.insert(format!(
+                "{} price or event review required",
+                provider.provider
+            ));
+        }
+        let mut events = BTreeMap::new();
+        if let Some(sec) = security {
+            for split in &provider.splits {
+                let matching = sec.splits.iter().find(|s| s.date == split.date);
+                let result = match matching
+                    .and_then(|s| s.numerator.amount().zip(s.denominator.amount()))
+                {
+                    Some((a, b)) if a > Decimal::ZERO && b > Decimal::ZERO => statements::equality(
+                        a.checked_mul(split.denominator),
+                        b.checked_mul(split.numerator),
+                    ),
+                    _ => "unavailable",
+                };
+                events.insert(&split.date, result);
+            }
+            for split in &sec.splits {
+                if split.date >= capture.from_date && split.date <= capture.as_of {
+                    events.entry(&split.date).or_insert("unavailable");
+                }
+            }
+            if events.values().any(|s| *s != "matched") {
+                blockers.insert(format!("{} split review required", provider.provider));
+            }
+        }
+        rows.push(json!({"provider":provider.provider,"state":provider.state,"snapshot_close_comparison":frozen,
+            "nasdaq_display_comparison":nasdaq,"raw_usd_close":price,"snapshot_event_checks":events,
+            "splits":provider.splits,"coverage":provider.coverage,"conflicts":provider.conflicts,"gaps":provider.gaps}));
+    }
+    Ok(rows)
+}
+
+pub fn archived_checks(
+    store: &Store,
+    index: &ArchiveIndex<'_>,
+    ticker: &str,
+    public: Option<&PublicReport>,
+    blockers: &mut Blockers,
+) -> Result<Value> {
+    let s = index.snapshot;
+    let security = index
+        .securities
+        .get(ticker)
+        .ok_or_else(|| Error::NotFound("ticker not in snapshot".into()))?;
+    let issuer = index
+        .issuers
+        .get(security.issuer_id.as_str())
+        .ok_or_else(|| Error::Integrity("issuer missing".into()))?;
+    let docs = index
+        .documents
+        .get(issuer.id.as_str())
+        .map_or(&[][..], Vec::as_slice);
+    let close = session_close(security, &s.as_of);
+    if close.is_none() {
+        blockers.insert("snapshot exact USD close unavailable".into());
+    }
+    if !security
+        .split_history_coverage
+        .as_ref()
+        .is_some_and(|c| c.complete && c.through_date >= s.as_of)
+    {
+        blockers.insert("snapshot split coverage unverified".into());
+    }
+    let price_check = public.map(|p| statements::equality(close, p.nasdaq_close_last));
+    if price_check.is_some_and(|state| state != "matched") {
+        blockers.insert("Nasdaq close needs review".into());
+    }
+    let annuals = match financials(store, docs, s, issuer, public, blockers) {
+        Ok(years) => years,
+        Err(Error::Source(reason)) => {
+            blockers.insert(format!("annual evidence unavailable: {reason}"));
+            vec![]
+        }
+        Err(error) => return Err(error),
+    };
+    let mut macro_checks = BTreeMap::new();
+    if let Some(report) = public {
+        if report.ticker != ticker || report.as_of != s.as_of {
+            return Err(Error::Invalid("public report scope mismatch".into()));
+        }
+        for check in &report.macro_checks {
+            let frozen = s
+                .macro_series
+                .iter()
+                .find(|series| series.series_id == check.series)
+                .and_then(|series| {
+                    series
+                        .observations
+                        .iter()
+                        .find(|row| Some(&row.date) == check.latest_date.as_ref())
+                })
+                .and_then(|row| match &row.value {
+                    crate::model::Observation::Value { amount, provenance }
+                        if provenance.unit == check.unit =>
+                    {
+                        Some(*amount)
+                    }
+                    _ => None,
+                });
+            let status = statements::equality(frozen, check.latest_value);
+            if status != "matched" {
+                blockers.insert(format!("{} {status} snapshot vs FRED", check.series));
+            }
+            macro_checks.insert(&check.series,json!({"date":check.latest_date,"snapshot":frozen,"public":check.latest_value,"status":status}));
+        }
+    }
+    Ok(
+        json!({"mode":s.mode,"issuer":issuer.id,"name":issuer.name,"exact_usd_close":close,
+        "nasdaq_display_comparison":price_check,
+        "financial_comparison":if s.financial_basis.is_some() {"SEC mapping vs filing text"}else{"provider vs SEC mapping"},
+        "annuals":annuals,"snapshot_vs_fred":macro_checks}),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filing_comparison_requires_exact_context_and_unambiguous_rows() -> Result<()> {
+        let text = r#"<html>
+        <xbrli:context id="fy"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000000123</xbrli:identifier></xbrli:entity>
+        <xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>
+        <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+        <ix:nonFraction name="us-gaap:Revenues" contextRef="fy" unitRef="usd" scale="3">13</ix:nonFraction>
+        </html>"#;
+        let fact = SecFactValue {
+            amount: Some(Decimal::from(13000)),
+            state: SecFactState::Value,
+            concepts: vec!["Revenues".into()],
+            unit: "USD".into(),
+            locations: vec!["/facts/us-gaap/Revenues/units/USD/0".into()],
+            start_date: Some("2025-01-01".into()),
+            reason: None,
+            transformations: vec![],
+        };
+        let mut doc = parse_ixbrl(text.as_bytes())?;
+        let read = |doc: &IxbrlDocument| inline(doc, "123", "2025-12-31", "revenue", &fact);
+        assert_eq!(read(&doc), Some((Decimal::from(13000), "fy".into())));
+        assert_eq!(inline(&doc, "124", "2025-12-31", "revenue", &fact), None);
+        for invalid in [
+            text.replace("2025-01-01","2025-04-01"),
+            text.replace("iso4217:USD","iso4217:EUR"),
+            text.replace("<xbrli:period>","<xbrldi:typedMember/><xbrli:period>"),
+            text.replace("</html>",r#"<ix:nonFraction name="us-gaap:Revenues" contextRef="fy" unitRef="usd">12</ix:nonFraction></html>"#),
+        ] {assert_eq!(read(&parse_ixbrl(invalid.as_bytes())?),None);}
+        doc.truncated = true;
+        assert_eq!(read(&doc), None);
+        Ok(())
+    }
+}

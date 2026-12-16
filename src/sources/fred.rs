@@ -41,11 +41,7 @@ pub(super) fn series(
             )?;
         }
     }
-    let unit = match series_id {
-        "BAMLC0A0CMEY" | "DGS10" | "DGS3MO" | "DTB3" => "percent",
-        "CPIAUCSL" => "index_1982_1984_100",
-        _ => return Err(Error::Invalid("unsupported FRED series".into())),
-    };
+    let unit = series_unit(series_id)?;
     let mut result = Vec::new();
     let mut dates = BTreeSet::new();
     result
@@ -84,4 +80,75 @@ pub(super) fn series(
         series_id: series_id.into(),
         observations: result,
     })
+}
+
+/// FRED's public graph export contains the full available history. Keep the
+/// same bounded observation window and units as the authenticated API.
+pub(super) fn public_csv(
+    payload: &RawPayload,
+    id: &str,
+    start: &str,
+    as_of: &str,
+    gaps: &mut Vec<Gap>,
+) -> Result<MacroSeries> {
+    let mut csv = csv::Reader::from_reader(payload.bytes.as_slice());
+    let header = csv.headers()?;
+    if header.len() != 2 || header.get(0) != Some("observation_date") || header.get(1) != Some(id) {
+        return Err(Error::Source("unexpected FRED CSV series or layout".into()));
+    }
+    let mut observations = Vec::new();
+    let mut previous = String::new();
+    // DTB3 runs back to 1954. Bound all rows, including excluded dates.
+    for (index, row) in csv.records().take(30_001).enumerate() {
+        if index >= 30_000 {
+            return Err(Error::Limit("public FRED CSV history".into()));
+        }
+        let row = row?;
+        let date = row.get(0).unwrap_or_default();
+        validate_date(date)?;
+        if date <= previous.as_str() || (id == "CPIAUCSL" && !date.ends_with("-01")) {
+            return Err(Error::Source("invalid or duplicate FRED CSV period".into()));
+        }
+        previous.clear();
+        previous.push_str(date);
+        if date < start || date > as_of {
+            continue;
+        }
+        if observations.len() >= MAX_OBSERVATIONS {
+            return Err(Error::Limit("FRED CSV observation count".into()));
+        }
+        let context = NumericContext {
+            reference: &payload.reference,
+            subject: id,
+            period: date,
+            location: &format!("csv/records/{index}"),
+            unit: series_unit(id)?,
+        };
+        let text = Value::String(row.get(1).unwrap_or_default().to_owned());
+        let value = parse::number(Some(&text), id, &context, gaps)?;
+        observations.push(DatedObservation {
+            date: date.into(),
+            value,
+        });
+    }
+    if !observations
+        .iter()
+        .any(|item| item.value.amount().is_some())
+    {
+        return Err(Error::Source(
+            "no usable FRED CSV data in requested window".into(),
+        ));
+    }
+    Ok(MacroSeries {
+        series_id: id.into(),
+        observations,
+    })
+}
+
+fn series_unit(id: &str) -> Result<&'static str> {
+    match id {
+        "BAMLC0A0CMEY" | "DGS10" | "DGS3MO" | "DTB3" => Ok("percent"),
+        "CPIAUCSL" => Ok("index_1982_1984_100"),
+        _ => Err(Error::Invalid("unsupported FRED series".into())),
+    }
 }

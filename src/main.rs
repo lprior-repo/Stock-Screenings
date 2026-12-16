@@ -11,6 +11,7 @@ use std::{
     process::ExitCode,
 };
 
+mod cross_check_cmd;
 mod dossier_cmd;
 mod f4_publication;
 mod supplement;
@@ -43,6 +44,8 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Check one ticker against public releases and optional archived evidence.
+    CrossCheck(cross_check_cmd::Options),
     /// Acquire provider data or synthetic fixture data and publish one immutable snapshot.
     Refresh {
         #[arg(long)]
@@ -569,6 +572,7 @@ fn main() -> ExitCode {
 
 fn execute(cli: Cli) -> Result<()> {
     match cli.command {
+        Command::CrossCheck(options) => cross_check_cmd::run(&cli.store, options),
         Command::Refresh {
             as_of,
             captured_at,

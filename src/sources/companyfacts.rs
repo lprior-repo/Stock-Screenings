@@ -78,6 +78,7 @@ enum Combine {
 const SUPPLEMENTAL_FIELDS: &[&str] = &[
     "operatingCashFlow",
     "totalAssets",
+    "totalCurrentLiabilities",
     "dividendPayments",
     "shareRepurchasePayments",
     "shareIssuanceProceeds",
@@ -311,6 +312,14 @@ const FIELD_SPECS: &[FieldSpec<'_>] = &[
     FieldSpec {
         name: "totalCurrentAssets",
         concepts: &["AssetsCurrent", "CurrentAssets"],
+        unit: UnitKind::Currency,
+        period: PeriodKind::Instant,
+        combine: Combine::AgreeingAliases,
+        unsupported: None,
+    },
+    FieldSpec {
+        name: "totalCurrentLiabilities",
+        concepts: &["LiabilitiesCurrent", "CurrentLiabilities"],
         unit: UnitKind::Currency,
         period: PeriodKind::Instant,
         combine: Combine::AgreeingAliases,

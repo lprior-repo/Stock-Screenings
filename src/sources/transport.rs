@@ -40,6 +40,7 @@ pub(super) enum Service {
     TwelveData,
     Eodhd,
     Fred,
+    Public(PublicFeed),
     Sec,
     Sponsor,
     LocalEtf,
@@ -47,6 +48,26 @@ pub(super) enum Service {
     NasdaqTrader,
     Shiller,
     GroupedDaily,
+}
+
+/// Public endpoints never inherit a credential from an authenticated API.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum PublicFeed {
+    FredCsv,
+    Bls,
+    Treasury,
+    Nasdaq,
+}
+
+impl PublicFeed {
+    fn host(self) -> &'static str {
+        match self {
+            Self::FredCsv => "fred.stlouisfed.org",
+            Self::Bls => "api.bls.gov",
+            Self::Treasury => "home.treasury.gov",
+            Self::Nasdaq => "api.nasdaq.com",
+        }
+    }
 }
 
 pub(super) struct Request {
@@ -65,6 +86,7 @@ impl Request {
             Service::TwelveData => "twelve_data",
             Service::Eodhd => "eodhd",
             Service::Fred => "fred",
+            Service::Public(feed) => feed.host(),
             Service::Sec => "sec",
             Service::Sponsor => "ssga",
             Service::LocalEtf => "local:etf",
@@ -244,6 +266,10 @@ impl Provider {
         )))
     }
 
+    pub fn needs_public_fred(&self) -> bool {
+        matches!(self, Self::Live(provider) if provider.credentials.fred.is_none())
+    }
+
     pub fn synthetic(&self) -> bool {
         matches!(self, Self::Fixture(_))
     }
@@ -373,6 +399,7 @@ impl FixtureProvider {
             Service::TwelveData => "twelve_data",
             Service::Eodhd => "eodhd",
             Service::Fred => "fred",
+            Service::Public(feed) => feed.host(),
             Service::Sec => "sec",
             Service::Sponsor => "ssga",
             Service::LocalEtf => "local_etf",
@@ -424,6 +451,10 @@ fn validate_entry(root: &Path, entry: &FixtureEntry) -> Result<()> {
             | "twelve_data"
             | "eodhd"
             | "fred"
+            | "fred.stlouisfed.org"
+            | "api.bls.gov"
+            | "home.treasury.gov"
+            | "api.nasdaq.com"
             | "sec"
             | "local_etf"
             | "alpaca"
@@ -518,6 +549,7 @@ impl Credentials {
             Service::TwelveData => self.twelve_data.as_deref(),
             Service::Eodhd => self.eodhd.as_deref(),
             Service::Fred => self.fred.as_deref(),
+            Service::Public(_) => None,
             Service::Sec => self.sec.as_deref(),
             Service::Sponsor
             | Service::LocalEtf
@@ -693,6 +725,9 @@ pub(super) struct LiveProvider {
     fmp_pacing: Arc<RequestPacing>,
     twelve_data_pacing: Arc<RequestPacing>,
     eodhd_pacing: Arc<RequestPacing>,
+    nasdaq_pacing: Arc<RequestPacing>,
+    bls_pacing: Arc<RequestPacing>,
+    treasury_pacing: Arc<RequestPacing>,
     fred_pacing: Arc<RequestPacing>,
     sec_pacing: Arc<RequestPacing>,
     sponsor_pacing: Arc<RequestPacing>,
@@ -752,6 +787,15 @@ impl LiveProvider {
             fmp_pacing: Arc::new(RequestPacing::new(feed_spacing.max(Duration::from_secs(1)))),
             twelve_data_pacing: Arc::new(RequestPacing::new(TWELVE_DATA_FREE_SPACING)),
             eodhd_pacing: Arc::new(RequestPacing::new(EODHD_FREE_SPACING)),
+            nasdaq_pacing: Arc::new(RequestPacing::new(
+                feed_spacing.max(Duration::from_millis(505)),
+            )),
+            bls_pacing: Arc::new(RequestPacing::new(
+                feed_spacing.max(Duration::from_millis(505)),
+            )),
+            treasury_pacing: Arc::new(RequestPacing::new(
+                feed_spacing.max(Duration::from_millis(505)),
+            )),
             fred_pacing: Arc::new(RequestPacing::new(Duration::from_millis(
                 policy.data.feed_spacing_ms.max(505),
             ))),
@@ -804,7 +848,11 @@ impl LiveProvider {
         let demo_credential = configured_credential == Some("demo");
         if !matches!(
             request.service,
-            Service::Sponsor | Service::NasdaqTrader | Service::Shiller | Service::GroupedDaily
+            Service::Public(_)
+                | Service::Sponsor
+                | Service::NasdaqTrader
+                | Service::Shiller
+                | Service::GroupedDaily
         ) && (configured_credential.is_none()
             || (demo_credential && (!self.allow_demo || !demo_request_allowed(request))))
         {
@@ -818,6 +866,7 @@ impl LiveProvider {
                     Service::TwelveData => "TWELVE_DATA_API_KEY",
                     Service::Eodhd => "EODHD_API_KEY",
                     Service::Fred => "FRED_API_KEY",
+                    Service::Public(feed) => feed.host(),
                     Service::Sec => "SEC_USER_AGENT",
                     Service::Sponsor => "public sponsor source",
                     Service::LocalEtf => "local ETF path",
@@ -1029,6 +1078,7 @@ impl LiveProvider {
             ),
             Service::TwelveData => format!("https://api.twelvedata.com/{}", request.endpoint),
             Service::Eodhd => format!("https://eodhd.com/api/{}", request.endpoint),
+            Service::Public(feed) => format!("https://{}/{}", feed.host(), request.endpoint),
             Service::Fred => format!("https://api.stlouisfed.org/{}", request.endpoint),
             Service::Sec
                 if matches!(
@@ -1060,6 +1110,7 @@ impl LiveProvider {
                 Service::Fmp => builder.query("apikey", secret),
                 Service::TwelveData => builder.query("apikey", secret),
                 Service::Eodhd => builder.query("api_token", secret),
+                Service::Public(_) => builder,
                 Service::Fred => builder.query("api_key", secret),
                 Service::Sec => builder.header("User-Agent", secret),
                 Service::Sponsor
@@ -1089,7 +1140,10 @@ impl LiveProvider {
             Service::Fmp => Some(&self.fmp_pacing),
             Service::TwelveData => Some(&self.twelve_data_pacing),
             Service::Eodhd => Some(&self.eodhd_pacing),
-            Service::Fred => Some(&self.fred_pacing),
+            Service::Public(PublicFeed::Nasdaq) => Some(&self.nasdaq_pacing),
+            Service::Public(PublicFeed::Bls) => Some(&self.bls_pacing),
+            Service::Public(PublicFeed::Treasury) => Some(&self.treasury_pacing),
+            Service::Fred | Service::Public(PublicFeed::FredCsv) => Some(&self.fred_pacing),
             Service::Sec => Some(&self.sec_pacing),
             Service::Sponsor => Some(&self.sponsor_pacing),
             Service::Alpaca => Some(&self.alpaca_pacing),
@@ -1168,6 +1222,7 @@ fn market_provider(service: Service) -> Option<MarketProvider> {
         Service::TwelveData => Some(MarketProvider::TwelveData),
         Service::Eodhd => Some(MarketProvider::Eodhd),
         Service::Fred
+        | Service::Public(_)
         | Service::Sec
         | Service::Sponsor
         | Service::LocalEtf
@@ -1614,6 +1669,9 @@ mod tests {
             fmp_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
             twelve_data_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
             eodhd_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
+            nasdaq_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
+            bls_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
+            treasury_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
             fred_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
             sec_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),
             sponsor_pacing: std::sync::Arc::new(super::RequestPacing::new(Duration::ZERO)),

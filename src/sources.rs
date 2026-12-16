@@ -4,6 +4,7 @@
 mod alpaca;
 mod collect;
 mod companyfacts;
+pub mod cross_check;
 mod dossier_fetch;
 mod enrich;
 mod entities;

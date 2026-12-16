@@ -6,7 +6,6 @@
 //! HTML void tags (`<br>`, `<hr>`, ...) never open an element, and an end tag closes
 //! the nearest open element with its name; stray end tags are ignored. Truncated or
 //! otherwise broken XML is an error.
-use std::str::FromStr;
 
 use quick_xml::Decoder;
 use quick_xml::Reader;
@@ -348,15 +347,31 @@ impl Parser {
                 if self.doc.contexts.len() >= self.limits.max_contexts {
                     return Ok(None);
                 }
+                let id = attr_value(e, decoder, b"id")?;
+                if self.ctx.is_some()
+                    || id
+                        .as_ref()
+                        .is_some_and(|key| self.doc.contexts.contains_key(key))
+                {
+                    return Err(Error::Invalid("nested or duplicate XBRL contexts".into()));
+                }
                 self.ctx = Some(CtxBuild {
-                    id: attr_value(e, decoder, b"id")?,
+                    id,
                     ..CtxBuild::default()
                 });
                 plain(Kind::Context)
             }
             b"xbrli:unit" => {
+                let id = attr_value(e, decoder, b"id")?;
+                if self.unit.is_some()
+                    || id
+                        .as_ref()
+                        .is_some_and(|key| self.doc.units.contains_key(key))
+                {
+                    return Err(Error::Invalid("nested or duplicate XBRL units".into()));
+                }
                 self.unit = Some(UnitBuild {
-                    id: attr_value(e, decoder, b"id")?,
+                    id,
                     ..UnitBuild::default()
                 });
                 self.unit_side = Side::Numerator;
@@ -399,7 +414,7 @@ impl Parser {
             b"xbrldi:explicitMember" if self.ctx.is_some() => {
                 match attr_value(e, decoder, b"dimension")? {
                     Some(axis) => texted(Kind::Leaf(Leaf::Explicit { axis })),
-                    None => plain(Kind::Other),
+                    None => Err(Error::Invalid("missing XBRL dimension axis".into())),
                 }
             }
             b"ix:nonFraction" | b"ix:nonNumeric" => {
@@ -414,7 +429,16 @@ impl Parser {
                 let Some(concept) = attr_value(e, decoder, b"name")? else {
                     return plain(Kind::Other);
                 };
-                let nil = attr_value(e, decoder, b"xsi:nil")?.is_some_and(|v| v == "true");
+                let nil = match attr_value(e, decoder, b"xsi:nil")?.as_deref() {
+                    None | Some("0" | "false") => false,
+                    Some("1" | "true") => true,
+                    _ => return Err(Error::Invalid("invalid XBRL nil flag".into())),
+                };
+                let negative = match attr_value(e, decoder, b"sign")?.as_deref() {
+                    None | Some("") => false,
+                    Some("-") => true,
+                    _ => return Err(Error::Invalid("invalid XBRL sign".into())),
+                };
                 let index = self.doc.facts.len();
                 self.doc.facts.push(IxbrlFact {
                     concept,
@@ -431,7 +455,7 @@ impl Parser {
                     kind,
                     format: attr_value(e, decoder, b"format")?,
                     scale: attr_value(e, decoder, b"scale")?,
-                    negative: attr_value(e, decoder, b"sign")?.is_some_and(|v| v == "-"),
+                    negative,
                     nil,
                 };
                 texted(Kind::Fact(Box::new(meta)))
@@ -648,9 +672,7 @@ fn number_format(format: Option<&str>) -> Option<NumberFormat> {
     match local {
         "num-dot-decimal" | "numdotdecimal" => Some(NumberFormat::DotDecimal),
         "num-comma-decimal" | "numcommadecimal" => Some(NumberFormat::CommaDecimal),
-        "zerodash" | "fixed-zero" | "fixedzero" | "fixed-false" | "fixedfalse" => {
-            Some(NumberFormat::ZeroDash)
-        }
+        "zerodash" | "fixed-zero" | "fixedzero" => Some(NumberFormat::ZeroDash),
         "numwordsen" => Some(NumberFormat::NumWordsEn),
         _ => None,
     }
@@ -666,10 +688,42 @@ fn apply_scale(value: Decimal, scale: i32) -> Option<Decimal> {
         power = power.checked_mul(Decimal::TEN)?;
     }
     if scale < 0 {
-        value.checked_div(power)
+        let scaled = value.checked_div(power)?;
+        (scaled.checked_mul(power)? == value).then_some(scaled)
     } else {
         value.checked_mul(power)
     }
+}
+
+/// The sign is an inline attribute. Do not accept a second sign or erase
+/// punctuation that could turn a misplaced decimal point into a large amount.
+fn displayed_decimal(text: &str, point: char, thousands: char) -> Option<Decimal> {
+    let text = text.trim();
+    let (whole, fraction) = text.split_once(point).unwrap_or((text, ""));
+    if !fraction.bytes().all(|b| b.is_ascii_digit()) || text.ends_with(point) {
+        return None;
+    }
+    let separator = if whole.contains(' ') { ' ' } else { thousands };
+    let grouped = whole.contains(separator);
+    let mut normalized = String::with_capacity(text.len());
+    for (i, part) in whole.split(separator).enumerate() {
+        if !part.bytes().all(|b| b.is_ascii_digit())
+            || (grouped
+                && if i == 0 {
+                    !(1..=3).contains(&part.len())
+                } else {
+                    part.len() != 3
+                })
+        {
+            return None;
+        }
+        normalized.push_str(part);
+    }
+    if !fraction.is_empty() {
+        normalized.push('.');
+        normalized.push_str(fraction);
+    }
+    Decimal::from_str_exact(&normalized).ok()
 }
 
 /// Parses a displayed numeric value. Unknown formats yield `None` rather than a guess.
@@ -680,7 +734,10 @@ fn parse_amount(
     negative: bool,
 ) -> Option<Decimal> {
     let value = match number_format(format)? {
-        NumberFormat::ZeroDash => Decimal::ZERO,
+        NumberFormat::ZeroDash => match rendered.trim() {
+            "-" | "–" | "—" | "−" | "‒" | "‐" | "‑" | "0" => Decimal::ZERO,
+            _ => return None,
+        },
         NumberFormat::NumWordsEn => {
             let word = rendered.trim().to_ascii_lowercase();
             if !matches!(word.as_str(), "no" | "none" | "nil") {
@@ -688,21 +745,8 @@ fn parse_amount(
             }
             Decimal::ZERO
         }
-        NumberFormat::DotDecimal => {
-            let normalized: String = rendered
-                .chars()
-                .filter(|c| *c != ',' && !c.is_whitespace())
-                .collect();
-            Decimal::from_str(&normalized).ok()?
-        }
-        NumberFormat::CommaDecimal => {
-            let normalized: String = rendered
-                .chars()
-                .filter(|c| *c != '.' && !c.is_whitespace())
-                .map(|c| if c == ',' { '.' } else { c })
-                .collect();
-            Decimal::from_str(&normalized).ok()?
-        }
+        NumberFormat::DotDecimal => displayed_decimal(rendered, '.', ',')?,
+        NumberFormat::CommaDecimal => displayed_decimal(rendered, ',', '.')?,
     };
     let scale = match scale {
         Some(s) => s.trim().parse::<i32>().ok()?,
@@ -742,7 +786,7 @@ mod tests {
     }
 
     fn dec(s: &str) -> Option<Decimal> {
-        Decimal::from_str(s).ok()
+        Decimal::from_str_exact(s).ok()
     }
 
     fn num(concept: &str, format: &str, scale: &str, sign: &str, text: &str) -> String {
@@ -764,6 +808,45 @@ mod tests {
         assert_eq!(f.map(|f| f.context_ref.as_str()), Some("c_FY24"));
         assert_eq!(f.map(|f| f.text.as_str()), Some("1,234"));
         assert_eq!(f.map(|f| f.nil), Some(false));
+    }
+
+    #[test]
+    fn ambiguous_amounts_and_conflicting_units_are_not_values() {
+        for text in [
+            "1,23",
+            "1,23,456",
+            "1 2",
+            "-25",
+            "1.234,56",
+            "1_000",
+            "0.00000000000000000000000000001",
+        ] {
+            assert_eq!(parse_amount(text, None, None, false), None);
+        }
+        assert_eq!(
+            parse_amount("1", None, Some("-18"), false),
+            dec("0.000000000000000001")
+        );
+        assert_eq!(
+            parse_amount("0.00000000000001", None, Some("-18"), false),
+            None
+        );
+        assert_eq!(parse_amount("123", Some("ixt:zerodash"), None, false), None);
+        assert_eq!(
+            parse_amount("-", Some("ixt:fixed-false"), None, false),
+            None
+        );
+        assert!(
+            parse(
+                r#"<xbrli:unit id="usd"><xbrli:measure>iso4217:EUR</xbrli:measure></xbrli:unit>"#
+            )
+            .is_err()
+        );
+        assert!(parse(r#"<xbrli:context id="c_FY24"/>"#).is_err());
+        let doc = ok(
+            r#"<ix:nonFraction name="a:Nil" contextRef="c_FY24" unitRef="usd" xsi:nil="1">100</ix:nonFraction>"#,
+        );
+        assert_eq!(fact(&doc, "a:Nil").and_then(|f| f.amount), None);
     }
 
     #[test]

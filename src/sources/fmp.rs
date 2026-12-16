@@ -260,6 +260,29 @@ pub(super) fn statement(
             )?;
             continue;
         }
+        // A fiscal year can end months before the filing becomes available.
+        // Neither the calendar endpoint nor the older of two dates is sufficient.
+        let available = availability(row, &period_end);
+        if available.as_deref().is_none_or(|d| d > as_of) {
+            let (code, reason) = match available {
+                Some(date) => (
+                    "future_filing_excluded",
+                    format!("available {date}, after {as_of}"),
+                ),
+                None => (
+                    "unknown_filing_date",
+                    "missing or invalid filing/acceptance date".into(),
+                ),
+            };
+            add_gap(
+                gaps,
+                Some(subject),
+                payload.reference.dataset.clone(),
+                code,
+                format!("annual period {period_end} withheld: {reason}"),
+            )?;
+            continue;
+        }
         let period = parse::required_string(row, "period")?;
         if !matches!(period.as_str(), "FY" | "annual") {
             return Err(Error::Source(
@@ -284,7 +307,26 @@ pub(super) fn statement(
             location: &location,
             unit: &currency,
         };
-        let fields = parse::fields(row, keys, &context, gaps)?;
+        let mut fields = parse::fields(row, keys, &context, gaps)?;
+        // Optional fields are absent on historical endpoints. Preserve a
+        // supplied zero, and never manufacture one when a line is missing.
+        let optional: &[&str] = match payload.reference.dataset {
+            Dataset::Balance => &["totalAssets", "totalCurrentLiabilities"],
+            Dataset::CashFlow => &[
+                "operatingCashFlow",
+                "interestPaid",
+                "commonStockRepurchased",
+                "commonStockIssued",
+                "dividendsPaid",
+            ],
+            _ => &[],
+        };
+        for &key in optional {
+            if let Some(value) = row.get(key) {
+                let observation = parse::number(Some(value), key, &context, gaps)?;
+                fields.insert(key.to_owned(), observation);
+            }
+        }
         annuals.push(AnnualRecord {
             fiscal_year,
             period_end,
@@ -310,6 +352,31 @@ pub(super) fn statement(
         }
     }
     Ok(annuals)
+}
+
+fn availability(row: &Value, end: &str) -> Option<String> {
+    let mut latest = None;
+    for key in ["filingDate", "fillingDate", "acceptedDate"] {
+        let Some(raw) = row.get(key) else {
+            continue;
+        };
+        let text = raw.as_str()?.trim();
+        let date = text.get(..10)?;
+        validate_date(date).ok()?;
+        if date < end {
+            return None;
+        }
+        if text.len() != 10 {
+            let time = text.get(10..)?.strip_prefix([' ', 'T'])?;
+            let format =
+                time::format_description::parse_borrowed::<2>("[hour]:[minute]:[second]").ok()?;
+            time::Time::parse(time, &format).ok()?;
+        }
+        if latest.is_none_or(|old| old < date) {
+            latest = Some(date);
+        }
+    }
+    latest.map(str::to_owned)
 }
 
 pub(super) fn keys(dataset: &Dataset) -> Result<&'static [&'static str]> {

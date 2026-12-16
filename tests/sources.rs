@@ -723,6 +723,9 @@ fn daily_endpoints_cannot_claim_a_comparable_annual_history() -> TestResult {
         edit_json(&fixture.path().join("fmp/FULL").join(name), |statements| {
             for (index, row) in statements.as_array_mut().unwrap().iter_mut().enumerate() {
                 row["date"] = Value::String(format!("2025-01-{:02}", 11 - index));
+                // Isolate duration checks from the filing-availability cutoff.
+                row["filingDate"] = Value::String("2025-02-15".into());
+                row["acceptedDate"] = Value::String("2025-02-15 08:00:00".into());
             }
         })?;
     }
@@ -1196,6 +1199,63 @@ fn owner_share_basis_input_qualifies_equivalent_and_divergent_class_claims() -> 
             .and_then(|security| security.share_basis_override.as_ref())
             .map(|basis| basis.class_claim_multiplier),
         Some(Decimal::new(2, 0))
+    );
+    Ok(())
+}
+
+#[test]
+fn statements_require_availability_and_retain_optional_cash_flow_inputs() -> TestResult {
+    let fixture = isolated_fixture()?;
+    let root = fixture.path().join("fmp/FULL");
+    for (file, key, date) in [
+        ("income.json", "acceptedDate", "2026-12-03 00:00:00"),
+        ("balance.json", "filingDate", "2026-02-30"),
+        ("cash_flow.json", "filingDate", "2025-01-01"),
+    ] {
+        edit_json(&root.join(file), |rows| {
+            if let Some(row) = rows
+                .as_array_mut()
+                .and_then(|values| values.first_mut())
+                .and_then(Value::as_object_mut)
+            {
+                row.insert(key.into(), Value::String(date.into()));
+            }
+        })?;
+    }
+    let draft = draft_from(fixture.path())?;
+    assert!(
+        issuer_for(&draft, "FULL")
+            .annuals
+            .iter()
+            .all(|y| y.fiscal_year != 2025)
+    );
+    for code in ["future_filing_excluded", "unknown_filing_date"] {
+        assert!(draft.snapshot.gaps.iter().any(|g| g.code == code));
+    }
+    let fixture = isolated_fixture()?;
+    for (file, key, n) in [
+        ("cash_flow.json", "operatingCashFlow", 0),
+        ("balance.json", "totalAssets", 124),
+    ] {
+        edit_json(&fixture.path().join("fmp/FULL").join(file), |rows| {
+            if let Some(row) = rows
+                .as_array_mut()
+                .and_then(|values| values.first_mut())
+                .and_then(Value::as_object_mut)
+            {
+                row.insert(key.into(), Value::from(n));
+            }
+        })?;
+    }
+    let draft = draft_from(fixture.path())?;
+    let issuer = issuer_for(&draft, "FULL");
+    assert_eq!(
+        annual_field(issuer, "totalAssets").amount(),
+        Some(Decimal::from(124))
+    );
+    assert_eq!(
+        annual_field(issuer, "operatingCashFlow").amount(),
+        Some(Decimal::ZERO)
     );
     Ok(())
 }
