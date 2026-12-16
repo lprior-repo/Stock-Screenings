@@ -256,7 +256,7 @@ fn compute_with_semantics(
         }
     }
     if let Some(audit) = &frozen.audit {
-        let blockers = audit.verify(archive, &run, &registry_hash)?;
+        let blockers = audit.verify(archive, store, snap, &run, &registry_hash)?;
         decision::require_source_checks(&mut run, &blockers, &policy)?;
     }
     Ok(run)

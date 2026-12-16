@@ -838,12 +838,19 @@ pub(super) fn execute(root: &Path, store: &Store, cmd: Command) -> Result<()> {
             ticker,
             action,
             reason,
-        } => log_decision(root, &run, &ticker, action, &reason),
+        } => log_decision(root, store, &run, &ticker, action, &reason),
         other => inspect(root, store, other),
     }
 }
 
-fn log_decision(root: &Path, run: &str, ticker: &str, action: Action, reason: &str) -> Result<()> {
+fn log_decision(
+    root: &Path,
+    store: &Store,
+    run: &str,
+    ticker: &str,
+    action: Action,
+    reason: &str,
+) -> Result<()> {
     owner_text(reason)?;
     let mut archive = Archive::open(root)?;
     let saved = get_run(&archive, run)?;
@@ -859,6 +866,18 @@ fn log_decision(root: &Path, run: &str, ticker: &str, action: Action, reason: &s
         ));
     }
     if matches!(action, Action::Accept) {
+        let snap = store.verify(&saved.inputs.snapshot)?;
+        verified_replay(store, &archive, &saved, &snap)?;
+        if snap.mode == model::SnapshotMode::Live && snap.universe.source == "local:watchlist" {
+            saved
+                .inputs
+                .audit
+                .as_ref()
+                .ok_or_else(|| {
+                    Error::Invalid("use screen to audit the live watchlist before accepting".into())
+                })?
+                .require_public(&archive, ticker)?;
+        }
         if saved.result.mode == model::SnapshotMode::Live && saved.inputs.filter4.is_none() {
             return Err(Error::Invalid(
                 "freeze a new run with revised Filter 4 evidence before accepting a live security"
@@ -898,6 +917,23 @@ fn log_decision(root: &Path, run: &str, ticker: &str, action: Action, reason: &s
     emit(&format!("Decision {} version {}\n", r.hash, r.version))
 }
 
+fn verified_replay(store: &Store, a: &Archive, saved: &Saved, snap: &Snapshot) -> Result<Vec<u8>> {
+    let result = match replay_engine(&saved.inputs.engine)? {
+        ReplayEngine::Legacy => engine::compute_legacy(store, a, snap, &saved.inputs)?,
+        ReplayEngine::Previous => engine::compute_previous(store, a, snap, &saved.inputs)?,
+        ReplayEngine::Version022 => engine::compute_0_2_2(store, a, snap, &saved.inputs)?,
+        ReplayEngine::Version023 => engine::compute_0_2_3(store, a, snap, &saved.inputs)?,
+        ReplayEngine::Current => engine::compute(store, a, snap, &saved.inputs)?,
+    };
+    let out = decision::export_json(&result)?;
+    if out != decision::export_json(&saved.result)? {
+        return Err(Error::Integrity(
+            "recomputed results differ from saved run".into(),
+        ));
+    }
+    Ok(out)
+}
+
 fn inspect(root: &Path, store: &Store, cmd: Command) -> Result<()> {
     let a = Archive::open_read_only(root)?;
     match cmd {
@@ -907,21 +943,7 @@ fn inspect(root: &Path, store: &Store, cmd: Command) -> Result<()> {
         } => {
             let saved = get_run(&a, &run)?;
             let snap = store.verify(&saved.inputs.snapshot)?;
-            let result = match replay_engine(&saved.inputs.engine)? {
-                ReplayEngine::Legacy => engine::compute_legacy(store, &a, &snap, &saved.inputs)?,
-                ReplayEngine::Previous => {
-                    engine::compute_previous(store, &a, &snap, &saved.inputs)?
-                }
-                ReplayEngine::Version022 => engine::compute_0_2_2(store, &a, &snap, &saved.inputs)?,
-                ReplayEngine::Version023 => engine::compute_0_2_3(store, &a, &snap, &saved.inputs)?,
-                ReplayEngine::Current => engine::compute(store, &a, &snap, &saved.inputs)?,
-            };
-            let out = decision::export_json(&result)?;
-            if out != decision::export_json(&saved.result)? {
-                return Err(Error::Integrity(
-                    "recomputed results differ from saved run".into(),
-                ));
-            }
+            let out = verified_replay(store, &a, &saved, &snap)?;
             write_export(&output, &out)?;
             emit(&format!(
                 "Verified offline replay {run}\nResult SHA-256: {}\n",

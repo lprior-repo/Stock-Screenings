@@ -1,5 +1,6 @@
 //! Bounded watchlist acquisition, source audit and reproducible screening.
 mod filings;
+mod review;
 mod sector;
 use super::{MarketProviderArg, workflow};
 use clap::Args;
@@ -89,15 +90,120 @@ struct Scope {
     as_of: String,
     policy_sha256: String,
     blockers: BTreeSet<String>,
+    public: Option<PublicScope>,
+    receipt: Option<String>,
+    market_receipt_checks: Option<Vec<serde_json::Value>>,
+}
+
+#[derive(Deserialize)]
+struct PublicScope {
+    ticker: String,
+    as_of: String,
+    nasdaq_close_last: Option<rust_decimal::Decimal>,
+    payloads: Vec<model::PayloadRef>,
+    nasdaq_annuals: Vec<serde_json::Value>,
+}
+
+impl PublicScope {
+    fn verify_figures(
+        &self,
+        archive: &Archive,
+        bodies: &BTreeMap<String, ArtifactRef>,
+    ) -> Result<()> {
+        for (dataset, needed) in [
+            (model::Dataset::Prices, self.nasdaq_close_last.is_some()),
+            (model::Dataset::Income, !self.nasdaq_annuals.is_empty()),
+        ] {
+            if !needed {
+                continue;
+            }
+            let mut candidates = self.payloads.iter().filter(|p| p.dataset == dataset);
+            let mismatch = || {
+                Error::Integrity(format!(
+                    "missing or ambiguous Nasdaq evidence for {}",
+                    self.ticker
+                ))
+            };
+            let reference = candidates.next().ok_or_else(mismatch)?;
+            if candidates.next().is_some() {
+                return Err(mismatch());
+            }
+            let bytes = archive.read(bodies.get(&reference.hash).ok_or_else(mismatch)?)?;
+            cross_check::verify_nasdaq(
+                &model::RawPayload {
+                    reference: reference.clone(),
+                    bytes,
+                },
+                &self.ticker,
+                &self.as_of,
+                self.nasdaq_close_last,
+                &self.nasdaq_annuals,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+impl Scope {
+    fn verify_receipt(&self, store: &Store, snapshot: &Snapshot) -> Result<()> {
+        let mismatch = || Error::Integrity(format!("market evidence mismatch for {}", self.ticker));
+        let (id, rows) = match (&self.receipt, &self.market_receipt_checks) {
+            (None, None) => return Ok(()),
+            (Some(id), Some(rows)) => (id, rows),
+            _ => return Err(mismatch()),
+        };
+        let receipt = store
+            .market_evidence()
+            .and_then(|s| s.replay(id))
+            .map_err(|e| {
+                Error::Integrity(format!(
+                    "market receipt for {} unavailable: {e}",
+                    self.ticker
+                ))
+            })?;
+        if receipt.capture.symbol != self.ticker || receipt.capture.as_of != self.as_of {
+            return Err(mismatch());
+        }
+        let mut blockers = BTreeSet::new();
+        let quote = self
+            .public
+            .as_ref()
+            .map(|p| (p.ticker.as_str(), p.as_of.as_str(), p.nasdaq_close_last));
+        let computed =
+            cross_check::receipt_checks_with_quote(&receipt, Some(snapshot), quote, &mut blockers)?;
+        if &computed != rows || !blockers.is_subset(&self.blockers) {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
 }
 
 type Ledger = BTreeMap<String, BTreeSet<String>>;
 impl Audit {
+    pub(super) fn require_public(&self, archive: &Archive, ticker: &str) -> Result<()> {
+        let missing = || {
+            Error::Invalid(
+                "live watchlist acceptance requires a screen with public comparisons".into(),
+            )
+        };
+        let reference = self.reports.get(ticker).ok_or_else(missing)?;
+        let scope: Scope = serde_json::from_slice(&archive.read(reference)?)?;
+        if scope
+            .public
+            .is_none_or(|p| p.nasdaq_close_last.is_none() || p.nasdaq_annuals.is_empty())
+        {
+            return Err(missing());
+        }
+        Ok(())
+    }
+
     /// Reopen every pinned artifact on replay. The operator's exported copies
     /// are never consulted when deciding whether a security can proceed.
     pub(super) fn verify(
         &self,
         archive: &Archive,
+        store: &Store,
+        snapshot: &Snapshot,
         run: &RunResult,
         registry_hash: &str,
     ) -> Result<Ledger> {
@@ -114,6 +220,7 @@ impl Audit {
             }
             archive.read(body)?;
         }
+        let mut referenced = BTreeSet::new();
         let mut ledger = Ledger::new();
         for (ticker, reference) in &self.reports {
             let check: Scope = serde_json::from_slice(&archive.read(reference)?)?;
@@ -124,7 +231,25 @@ impl Audit {
             {
                 return Err(Error::Integrity("audit input mismatch".into()));
             }
+            if let Some(public) = &check.public {
+                if &public.ticker != ticker || public.as_of != run.as_of {
+                    return Err(Error::Integrity("public evidence scope mismatch".into()));
+                }
+                public.verify_figures(archive, &self.bodies)?;
+                for payload in &public.payloads {
+                    if self.bodies.get(&payload.hash).map(|b| b.bytes) != Some(payload.bytes) {
+                        return Err(Error::Integrity(format!(
+                            "public evidence missing for {ticker}"
+                        )));
+                    }
+                    referenced.insert(payload.hash.clone());
+                }
+            }
+            check.verify_receipt(store, snapshot)?;
             ledger.insert(ticker.clone(), check.blockers);
+        }
+        if referenced.len() != self.bodies.len() {
+            return Err(Error::Integrity("unreferenced public payload".into()));
         }
         Ok(ledger)
     }
@@ -222,7 +347,7 @@ fn check_sources(
     q: &QualificationReport,
     options: &Options,
     policy: &Policy,
-) -> Result<(Audit, Ledger)> {
+) -> Result<(Audit, Ledger, review::Reviews)> {
     let dir = options.output_dir.join("checks");
     fs::create_dir(&dir)?;
     let mut archive = Archive::open(root)?;
@@ -252,6 +377,7 @@ fn check_sources(
     let index = cross_check::ArchiveIndex::new(snapshot);
     let issuers: BTreeMap<_, _> = snapshot.issuers.iter().map(|i| (&i.id, i)).collect();
     let mut ledger = Ledger::new();
+    let mut reviews = review::Reviews::new();
     for security in &snapshot.securities {
         let ticker = &security.ticker;
         let filing_review = filings
@@ -273,6 +399,10 @@ fn check_sources(
             )?;
             Some(report)
         } else {
+            if snapshot.mode == SnapshotMode::Live && snapshot.universe.source == "local:watchlist"
+            {
+                blockers.insert("public watchlist comparisons skipped".into());
+            }
             None
         };
         let comparison =
@@ -317,11 +447,25 @@ fn check_sources(
             &bytes,
         )?;
         super::write_atomic(&dir.join(format!("{}.json", reference.hash)), &bytes)?;
+        let years = if snapshot.financial_basis.is_some() {
+            issuer.sec_annuals.len()
+        } else {
+            issuer.annuals.len()
+        };
+        reviews.insert(
+            ticker.clone(),
+            review::summarize(
+                &bytes,
+                &reference.hash,
+                years,
+                policy.data.minimum_annual_years,
+            )?,
+        );
         audit.reports.insert(ticker.clone(), reference);
         ledger.insert(ticker.clone(), blockers);
     }
     save(&options.output_dir, "audit.json", &audit)?;
-    Ok((audit, ledger))
+    Ok((audit, ledger, reviews))
 }
 
 pub(super) fn run(root: &Path, options: Options) -> Result<()> {
@@ -424,22 +568,9 @@ pub(super) fn run(root: &Path, options: Options) -> Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::create_dir(&options.output_dir)?;
-    let (audit, ledger) = check_sources(root, &store, &snapshot, &q, &options, &policy)?;
-    let report_hashes = audit
-        .reports
-        .iter()
-        .map(|(k, r)| (k.clone(), r.hash.clone()))
-        .collect();
+    let (audit, ledger, reviews) = check_sources(root, &store, &snapshot, &q, &options, &policy)?;
     let run = workflow::screen(root, &store, &snapshot, &id, &options, audit)?;
-    export(
-        &options,
-        &snapshot,
-        &run,
-        &ledger,
-        &registry,
-        &q,
-        &report_hashes,
-    )
+    export(&options, &snapshot, &run, &ledger, &registry, &q, &reviews)
 }
 
 fn export(
@@ -449,7 +580,7 @@ fn export(
     ledger: &Ledger,
     registry: &QuestionRegistry,
     q: &QualificationReport,
-    hashes: &BTreeMap<String, String>,
+    reviews: &review::Reviews,
 ) -> Result<()> {
     let dir = &options.output_dir;
     super::write_atomic(&dir.join("run.json"), &decision::export_json(&run.result)?)?;
@@ -479,9 +610,10 @@ fn export(
             .iter()
             .find(|i| i.id == c.issuer_id)
             .ok_or_else(|| Error::Integrity("issuer missing".into()))?;
-        let hash = hashes
+        let findings = reviews
             .get(ticker)
             .ok_or_else(|| Error::Integrity("review missing".into()))?;
+        let hash = &findings.hash;
         let count = ledger.get(ticker).map_or(0, BTreeSet::len);
         let f4 = run
             .valuation
@@ -508,8 +640,9 @@ fn export(
             count
         ));
         summaries.push(json!({"ticker":ticker,"status":c.status,"feed_years":issuer.annuals.len(),"sec_years":issuer.sec_annuals.len(),
-            "sector":f4.sector_group,"valuation":f4.status,"exact_usd_close":price,"audit_sha256":hash}));
+            "sector":f4.sector_group,"valuation":f4.status,"exact_usd_close":price,"audit_sha256":hash,"review":findings}));
     }
+    review::render(&mut md, reviews);
     md.push_str("\nReview the [source attempts](acquisition.json), [filing index](filings/index.json), [valuation and review questions](valuation.json) and [seven-filter worksheet](research.json). The worksheet separates submitted answers from unanswered questions. Estimates use the latest captured revisions.\n");
     if snapshot
         .gaps

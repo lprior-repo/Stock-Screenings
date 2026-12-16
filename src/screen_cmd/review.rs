@@ -1,0 +1,301 @@
+//! Operator summary derived from the same checks that gate the run.
+//! Never infer agreement from an absent comparison or round a conflict away.
+use super::*;
+use rust_decimal::Decimal;
+
+pub(super) type Reviews = BTreeMap<String, Findings>;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Outcome {
+    Matched,
+    Conflict,
+    Unavailable,
+}
+
+#[derive(Default, Serialize)]
+struct Counts {
+    matched: usize,
+    conflict: usize,
+    unavailable: usize,
+}
+
+impl Counts {
+    fn count(&mut self, outcome: &Outcome) {
+        let n = match outcome {
+            Outcome::Matched => &mut self.matched,
+            Outcome::Conflict => &mut self.conflict,
+            Outcome::Unavailable => &mut self.unavailable,
+        };
+        *n = n.saturating_add(1);
+    }
+    fn display(&self) -> String {
+        if self.matched == 0 && self.conflict == 0 && self.unavailable == 0 {
+            return "—".into();
+        }
+        format!(
+            "{} / {} / {}",
+            self.matched, self.conflict, self.unavailable
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct Checks {
+    snapshot_checks: SnapshotChecks,
+    public: Option<Public>,
+    market_receipt_checks: Option<Vec<Market>>,
+    filings: FilingChecks,
+}
+#[derive(Deserialize)]
+struct FilingChecks {
+    blockers: BTreeSet<String>,
+}
+#[derive(Deserialize)]
+struct Market {
+    provider: String,
+    raw_usd_close: Option<Decimal>,
+    snapshot_close_comparison: Outcome,
+    nasdaq_display_comparison: Option<Outcome>,
+}
+#[derive(Deserialize)]
+struct Public {
+    nasdaq_close_last: Option<Decimal>,
+    nasdaq_annuals: Vec<Ratios>,
+}
+#[derive(Deserialize)]
+struct Ratios {
+    period_end: String,
+    ratios: BTreeMap<String, Option<Decimal>>,
+}
+#[derive(Deserialize)]
+struct SnapshotChecks {
+    annuals: Vec<Year>,
+    exact_usd_close: Option<Decimal>,
+    nasdaq_display_comparison: Option<Outcome>,
+}
+#[derive(Deserialize)]
+struct Year {
+    period_end: String,
+    fields: BTreeMap<String, Field>,
+    provider_arithmetic: Option<BTreeMap<String, Outcome>>,
+    nasdaq_ratio_checks: BTreeMap<String, Outcome>,
+    ratios: BTreeMap<String, Option<Decimal>>,
+}
+#[derive(Deserialize)]
+struct Field {
+    status: Outcome,
+    provider_vs_sec: Option<Outcome>,
+    provider: Option<Decimal>,
+    sec: Option<Decimal>,
+    inline: Option<(Decimal, String)>,
+}
+
+#[derive(Default, Serialize)]
+pub(super) struct Findings {
+    #[serde(skip)]
+    pub(super) hash: String,
+    filing_alerts: Vec<String>,
+    annual_fields: Counts,
+    provider_arithmetic: Counts,
+    nasdaq_ratios: Counts,
+    disagreements: Vec<String>,
+    follow_up: Vec<String>,
+}
+
+fn display(n: Option<Decimal>) -> String {
+    n.map_or_else(|| "unavailable".into(), |v| v.to_string())
+}
+
+pub(super) fn summarize(
+    bytes: &[u8],
+    hash: &str,
+    years: usize,
+    minimum: usize,
+) -> Result<Findings> {
+    let Checks {
+        snapshot_checks: checks,
+        public,
+        market_receipt_checks,
+        filings,
+    } = serde_json::from_slice(bytes)?;
+    let mut result = Findings {
+        hash: hash.into(),
+        ..Findings::default()
+    };
+    for alert in filings.blockers {
+        if alert.contains("non-reliance") || alert.contains("material event") {
+            result.filing_alerts.push(alert);
+        } else if alert == "no indexed 10-K available" {
+            result
+                .follow_up
+                .push("Obtain the indexed 10-K and its amendments from EDGAR.".into());
+        }
+    }
+    let snapshot = display(checks.exact_usd_close);
+    let nasdaq = display(public.as_ref().and_then(|p| p.nasdaq_close_last));
+    if matches!(checks.nasdaq_display_comparison, Some(Outcome::Conflict)) {
+        result.disagreements.push(format!(
+            "Close • snapshot {snapshot}, Nasdaq display {nasdaq}"
+        ));
+    }
+    for row in market_receipt_checks.into_iter().flatten() {
+        if matches!(row.snapshot_close_comparison, Outcome::Conflict)
+            || matches!(row.nasdaq_display_comparison, Some(Outcome::Conflict))
+        {
+            result.disagreements.push(format!(
+                "Close • {} {}, snapshot {snapshot}, Nasdaq display {nasdaq}",
+                row.provider,
+                display(row.raw_usd_close)
+            ));
+        }
+    }
+    if !result.disagreements.is_empty() {
+        result
+            .follow_up
+            .push("Check the session, adjustment basis and precision before using a price.".into());
+    }
+    if checks.exact_usd_close.is_none() {
+        result
+            .follow_up
+            .push("Obtain an exact-session raw USD close.".into());
+    }
+    if years < minimum {
+        result.follow_up.push(format!(
+            "Recover at least {} more annual periods to reach the {minimum}-year minimum.",
+            minimum.saturating_sub(years)
+        ));
+    }
+    for year in checks.annuals {
+        let end = year.period_end;
+        for (name, field) in year.fields {
+            result.annual_fields.count(&field.status);
+            if matches!(field.status, Outcome::Conflict)
+                || matches!(field.provider_vs_sec, Some(Outcome::Conflict))
+            {
+                result.disagreements.push(format!(
+                    "{end} {name} • provider {}, SEC {}, inline {}",
+                    display(field.provider),
+                    display(field.sec),
+                    display(field.inline.map(|v| v.0))
+                ));
+            }
+        }
+        for (name, status) in year.provider_arithmetic.into_iter().flatten() {
+            result.provider_arithmetic.count(&status);
+            if matches!(status, Outcome::Conflict) {
+                result
+                    .disagreements
+                    .push(format!("{end} {name} • provider arithmetic failed"));
+            }
+        }
+        let published = public
+            .as_ref()
+            .and_then(|p| p.nasdaq_annuals.iter().find(|y| y.period_end == end));
+        for (name, status) in year.nasdaq_ratio_checks {
+            result.nasdaq_ratios.count(&status);
+            if matches!(status, Outcome::Conflict) {
+                let left = year.ratios.get(&name).copied().flatten();
+                let right = published.and_then(|y| y.ratios.get(&name).copied().flatten());
+                result.disagreements.push(format!(
+                    "{end} {name} • snapshot {}, Nasdaq {}",
+                    display(left),
+                    display(right)
+                ));
+            }
+        }
+    }
+    if result.nasdaq_ratios.conflict > 0 {
+        result.follow_up.push(
+            "Reconcile ratio inputs against the same fiscal period and accounting definitions."
+                .into(),
+        );
+    }
+    if public.is_none() {
+        result.follow_up.push(
+            "Public comparisons were skipped. Use a live watchlist for Nasdaq and macro checks."
+                .into(),
+        );
+    }
+    Ok(result)
+}
+
+pub(super) fn render(md: &mut String, reviews: &Reviews) {
+    md.push_str("\n## Evidence review\n\n");
+    for (ticker, r) in reviews {
+        for alert in &r.filing_alerts {
+            md.push_str(&format!("- **{ticker}** {alert}\n"));
+        }
+    }
+    md.push_str("\nEach cell shows **matched / conflicting / unavailable**. A dash means no checks ran in that group. Annual fields use the snapshot’s financial basis. Arithmetic checks a provider against itself.\n\n| Security | Annual fields | Provider arithmetic | Nasdaq ratios |\n|---|---:|---:|---:|\n");
+    for (ticker, r) in reviews {
+        md.push_str(&format!(
+            "| {ticker} | {} | {} | {} |\n",
+            r.annual_fields.display(),
+            r.provider_arithmetic.display(),
+            r.nasdaq_ratios.display()
+        ));
+    }
+    md.push_str("\n### Selected differences and next steps\n\nPrices retain source precision. Nasdaq’s adjustment basis is unverified. Ratios are fractions. See [summary.json](summary.json) for all selected comparisons and each ticker link for the complete audit.\n");
+    for (ticker, r) in reviews {
+        if r.disagreements.is_empty() && r.follow_up.is_empty() {
+            continue;
+        }
+        md.push_str(&format!("\n**[{ticker}](checks/{}.json)**\n\n", r.hash));
+        for note in r.disagreements.iter().take(3).chain(&r.follow_up) {
+            md.push_str(&format!("- {note}\n"));
+        }
+        if r.disagreements.len() > 3 {
+            md.push_str(&format!(
+                "- {} more differences in the summary.\n",
+                r.disagreements.len().saturating_sub(3)
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_missing_ratios_from_conflicts_and_keeps_subcent_quotes() -> Result<()> {
+        let report = json!({
+            "filings":{"blockers":["notice non-reliance notice requires reconciliation"]},
+            "snapshot_checks":{
+                "exact_usd_close":"327.68", "nasdaq_display_comparison":"matched",
+                "annuals":[{"period_end":"2025-12-31","fields":{"netIncome":{"status":"unavailable"}},
+                    "provider_arithmetic":{"balance_sheet":"matched"},
+                    "nasdaq_ratio_checks":{"current_ratio":"unavailable","net_margin":"conflict"},
+                    "ratios":{"net_margin":"0.20"}}]
+            },
+            "public":{"nasdaq_close_last":"327.68","nasdaq_annuals":[{"period_end":"2025-12-31","ratios":{"net_margin":"0.33"}}]},
+            "market_receipt_checks":[
+                {"provider":"one","raw_usd_close":"327.68","snapshot_close_comparison":"matched","nasdaq_display_comparison":"matched"},
+                {"provider":"two","raw_usd_close":"327.67999","snapshot_close_comparison":"conflict","nasdaq_display_comparison":"conflict"}
+            ]
+        });
+        let summary = summarize(&serde_json::to_vec(&report)?, "example", 5, 7)?;
+        assert_eq!(summary.nasdaq_ratios.display(), "0 / 1 / 1");
+        assert_eq!(summary.annual_fields.display(), "0 / 0 / 1");
+        assert_eq!(summary.provider_arithmetic.display(), "1 / 0 / 0");
+        assert_eq!(summary.disagreements.len(), 2);
+        assert!(
+            summary
+                .disagreements
+                .iter()
+                .any(|d| d.contains("two 327.67999"))
+        );
+        assert!(
+            summary
+                .disagreements
+                .iter()
+                .any(|d| d.contains("net_margin") && d.contains("0.33"))
+        );
+        let mut md = String::new();
+        render(&mut md, &BTreeMap::from([("TEST".into(), summary)]));
+        assert!(md.contains("non-reliance") && md.contains("2 more annual periods"));
+        assert!(!md.contains("one 327.68"));
+        Ok(())
+    }
+}

@@ -698,3 +698,56 @@ fn archived_current_report_surfaces_non_reliance_from_the_body_even_when_index_o
     assert!(run.contains("non-reliance notice requires reconciliation"));
     Ok(())
 }
+
+#[test]
+fn replay_requires_linked_market_evidence() -> Result<(), Box<dyn std::error::Error>> {
+    use screener::{
+        market_evidence_store::MarketEvidenceStore,
+        sources::{MarketCapture, MarketProvider},
+    };
+    let tmp = TempDir::new()?;
+    let root = tmp.path().join("store");
+    let snapshot = seed(&root);
+    let out = tmp.path().join("screen");
+    let timestamp = "2026-12-04T00:00:00Z";
+    let capture = MarketCapture::not_requested(
+        "FULL",
+        "2020-01-01",
+        "2026-12-03",
+        timestamp,
+        &[MarketProvider::Eodhd],
+        "synthetic data quality control",
+    )?
+    .into_stored_capture(timestamp)?;
+    let receipt = MarketEvidenceStore::open(&root)?.archive_capture(&capture)?;
+    let screen = command(
+        &root,
+        &[
+            "screen",
+            "--snapshot",
+            &snapshot,
+            "--offline",
+            "--receipt",
+            &receipt,
+            "--output-dir",
+            out.to_str().ok_or("path")?,
+        ],
+    );
+    assert!(
+        screen.status.success(),
+        "{}",
+        String::from_utf8_lossy(&screen.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&fs::read(out.join("summary.json"))?)?;
+    let id = summary.get("run").and_then(|v| v.as_str()).ok_or("run")?;
+    let replay = |path: &str| command(&root, &["replay", "--run", id, "--output", path]);
+    let good = out.join("intact.json");
+    assert!(replay(good.to_str().ok_or("path")?).status.success());
+    assert_eq!(fs::read(good)?, fs::read(out.join("run.json"))?);
+    fs::rename(root.join("market-evidence"), tmp.path().join("unavailable"))?;
+    let bad = out.join("missing.json");
+    let failed = replay(bad.to_str().ok_or("path")?);
+    assert!(!failed.status.success() && !bad.exists());
+    assert!(String::from_utf8_lossy(&failed.stderr).contains("market receipt for FULL"));
+    Ok(())
+}

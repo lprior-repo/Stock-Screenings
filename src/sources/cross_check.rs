@@ -1,7 +1,7 @@
 //! Public reference checks. These compare two publications of the same economic
 //! measure, never two independent estimates of its underlying truth.
 mod archive;
-pub use archive::{ArchiveIndex, archived_checks, receipt_checks};
+pub use archive::{ArchiveIndex, archived_checks, receipt_checks, receipt_checks_with_quote};
 mod public;
 mod statements;
 pub use statements::Statement;
@@ -223,6 +223,32 @@ pub(super) fn check_macro(
             compare(item, as_of, reference, &mut collector.gaps)
         })
         .collect()
+}
+
+/// Reparse published figures from the pinned response before using them on replay.
+/// A failed acquisition has no accepted figure to verify.
+pub fn verify_nasdaq(
+    payload: &RawPayload,
+    ticker: &str,
+    date: &str,
+    close: Option<Decimal>,
+    annuals: &[serde_json::Value],
+) -> Result<()> {
+    let valid = payload.reference.subject.as_deref() == Some(ticker)
+        && match payload.reference.dataset {
+            Dataset::Prices => Some(public::nasdaq(payload, ticker, date)?) == close,
+            Dataset::Income => {
+                let parsed = statements::annuals(payload, ticker, date)?;
+                serde_json::to_value(parsed)?.as_array().map(Vec::as_slice) == Some(annuals)
+            }
+            _ => false,
+        };
+    if !valid {
+        return Err(Error::Integrity(format!(
+            "Nasdaq evidence differs for {ticker}"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]

@@ -520,6 +520,11 @@ impl ValidatedDraft {
 }
 
 impl Store {
+    /// Read only the market evidence that belongs to this snapshot store.
+    pub fn market_evidence(&self) -> Result<crate::market_evidence_store::MarketEvidenceStore> {
+        crate::market_evidence_store::MarketEvidenceStore::open_read_only(&self.root)
+    }
+
     /// Opens or creates a writable store with strict, synchronous publication.
     pub fn open(root: &Path) -> Result<Self> {
         let capability = WriteCapability;

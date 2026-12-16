@@ -196,3 +196,27 @@ fn feed_identities_keep_zero_distinct_from_absence_and_reject_positive_capex() {
     });
     assert_eq!(zero.get("cash_flow_bridge"), Some(&"matched"));
 }
+
+#[test]
+fn verified_public_close_must_reproduce_the_exact_value_and_scope() -> Result<()> {
+    let mut payload=body(&json!({"status":{"rCode":200},"data":{"symbol":"ABC","totalRecords":1,
+        "tradesTable":{"headers":{"close":"Close/Last"},"rows":[{"date":"12/15/2026","close":"$12.303"}]}}}).to_string())?;
+    payload.reference.dataset = Dataset::Prices;
+    payload.reference.subject = Some("ABC".into());
+    let actual = Some(Decimal::new(12303, 3));
+    verify_nasdaq(&payload, "ABC", "2026-12-15", actual, &[])?;
+    assert!(
+        verify_nasdaq(
+            &payload,
+            "ABC",
+            "2026-12-15",
+            Some(Decimal::new(1230, 2)),
+            &[]
+        )
+        .is_err()
+    );
+    assert!(verify_nasdaq(&payload, "ABC", "2026-12-14", actual, &[]).is_err());
+    payload.reference.subject = Some("XYZ".into());
+    assert!(verify_nasdaq(&payload, "ABC", "2026-12-15", actual, &[]).is_err());
+    Ok(())
+}

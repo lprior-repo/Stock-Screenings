@@ -422,8 +422,23 @@ pub fn receipt_checks(
     public: Option<&PublicReport>,
     blockers: &mut Blockers,
 ) -> Result<Vec<Value>> {
+    receipt_checks_with_quote(
+        receipt,
+        snapshot,
+        public.map(|p| (p.ticker.as_str(), p.as_of.as_str(), p.nasdaq_close_last)),
+        blockers,
+    )
+}
+
+/// Compare using the frozen public quote, including when no display price was available.
+pub fn receipt_checks_with_quote(
+    receipt: &StoredCapture,
+    snapshot: Option<&Snapshot>,
+    public: Option<(&str, &str, Option<Decimal>)>,
+    blockers: &mut Blockers,
+) -> Result<Vec<Value>> {
     let capture = &receipt.capture;
-    if public.is_some_and(|p| p.ticker != capture.symbol || p.as_of != capture.as_of)
+    if public.is_some_and(|(ticker, date, _)| ticker != capture.symbol || date != capture.as_of)
         || snapshot.is_some_and(|s| s.as_of != capture.as_of)
     {
         return Err(Error::Invalid("market receipt scope mismatch".into()));
@@ -453,7 +468,7 @@ pub fn receipt_checks(
         };
         let frozen =
             security.map(|sec| statements::equality(session_close(sec, &capture.as_of), price));
-        let nasdaq = public.map(|p| statements::equality(p.nasdaq_close_last, price));
+        let nasdaq = public.map(|(_, _, quote)| statements::equality(quote, price));
         if price.is_none()
             || [frozen, nasdaq]
                 .into_iter()

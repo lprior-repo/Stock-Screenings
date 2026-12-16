@@ -20,6 +20,7 @@ pub struct Filing {
     pub sha256: String,
     pub form: String,
     pub amendment: bool,
+    pub report_period_end: Option<String>,
     pub accession: Option<String>,
     pub submission_header: BTreeMap<String, String>,
     pub cover_facts: BTreeMap<String, BTreeSet<String>>,
@@ -162,8 +163,14 @@ fn split<'a>(text: &'a str, form: Option<&'a str>) -> Result<(Part<'a>, Vec<Part
     ))
 }
 
+fn markup(doc: &str) -> bool {
+    doc.as_bytes()
+        .windows(2)
+        .any(|pair| matches!(pair, [b'<', b'a'..=b'z' | b'A'..=b'Z' | b'!' | b'?' | b'/']))
+}
+
 fn visible(doc: &str) -> Result<(Vec<String>, Vec<String>)> {
-    if !doc.contains('<') {
+    if !markup(doc) {
         let lines: Vec<_> = doc
             .lines()
             .map(str::trim)
@@ -207,13 +214,13 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
         "below",
         "herein",
         "to this ",
-        "and item ",
         "was ",
         "does ",
         "has been ",
     ]
     .iter()
     .any(|v| title.starts_with(v))
+        || (annual && title.starts_with("and item "))
     {
         return None;
     }
@@ -224,18 +231,53 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     let pattern = regex::Regex::new(if annual {
         r"(?i)^[\s|]*item[\s|]*([0-9]{1,2}[a-c]?)(.*)$"
     } else {
-        r"(?i)^[\s|]*item[\s|]*([0-9]\.[0-9]{2})(.*)$"
+        r"(?i)^[\s|]*items?[\s|]*([0-9]\.[0-9]{2})(.*)$"
     })
     .map_err(|e| Error::Invalid(format!("item pattern: {e}")))?;
+    let continuation = regex::Regex::new(
+        r"(?i)^\s*(?:,|;|/|&|\band\b)\s*(?:and\s+)?(?:items?\s+)?([0-9]\.[0-9]{2})\b",
+    )
+    .map_err(|e| Error::Invalid(format!("item continuation pattern: {e}")))?;
     let mut cuts = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
-        let mut label = heading(line, annual, &pattern);
-        if line.eq_ignore_ascii_case("item")
-            && let Some(next) = lines.get(idx.saturating_add(1))
+        let combined;
+        let text = if (line.eq_ignore_ascii_case("item") || line.eq_ignore_ascii_case("items"))
+            && let Some(next) = lines.get(idx.saturating_add(1)).filter(|s| s.len() <= 1024)
         {
-            label = heading(&format!("Item {next}"), annual, &pattern);
+            combined = format!("{line} {next}");
+            combined.as_str()
+        } else {
+            line.as_str()
+        };
+        let mut labels = Vec::new();
+        if let Some(label) = heading(text, annual, &pattern) {
+            labels.push(label);
+            if !annual
+                && let Some(mut rest) = pattern
+                    .captures(text)
+                    .and_then(|c| c.get(2))
+                    .map(|m| m.as_str())
+            {
+                for _ in 0..32 {
+                    let Some(code) = continuation.captures(rest).and_then(|c| c.get(1)) else {
+                        break;
+                    };
+                    labels.push(code.as_str().to_owned());
+                    rest = rest.get(code.end()..).unwrap_or_default();
+                }
+                if continuation.is_match(rest) {
+                    return Err(Error::Limit("combined 8-K items".into()));
+                }
+                if labels.len() > 1 {
+                    issues.insert(format!(
+                        "combined 8-K heading on line {} shares one body across items {}",
+                        idx.saturating_add(1),
+                        labels.join(", ")
+                    ));
+                }
+            }
         }
-        if label.is_some()
+        if !labels.is_empty()
             || (line.len() < 24
                 && matches!(
                     line.trim_end_matches('.').to_ascii_uppercase().as_str(),
@@ -245,12 +287,11 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             if cuts.len() >= 10_000 {
                 return Err(Error::Limit("filing item boundaries".into()));
             }
-            cuts.push((idx, label));
+            cuts.push((idx, labels));
         }
     }
     let mut candidates = BTreeMap::<String, Vec<(usize, usize, Option<usize>)>>::new();
-    for (i, (start, code)) in cuts.iter().enumerate() {
-        let Some(code) = code else { continue };
+    for (i, (start, codes)) in cuts.iter().enumerate() {
         let end = cuts.get(i.saturating_add(1)).map_or(lines.len(), |c| c.0);
         let body = lines.get(start.saturating_add(1)..end).unwrap_or_default();
         // A title followed by a stand-alone page number in a contents
@@ -269,10 +310,12 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             Some(body.iter().fold(0usize, |n, l| n.saturating_add(l.len())))
         };
 
-        candidates
-            .entry(code.clone())
-            .or_default()
-            .push((*start, end, score));
+        for code in codes {
+            candidates
+                .entry(code.clone())
+                .or_default()
+                .push((*start, end, score));
+        }
     }
     let mut out = Vec::new();
     for (code, entries) in candidates {
@@ -320,6 +363,79 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     }
     out.sort_by_key(|s| s.heading_line);
     Ok(out)
+}
+
+// Only interpret dates whose order is explicit or follows a supported US cover format.
+fn report_date(text: &str) -> Option<String> {
+    let date = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    [
+        "[year]-[month]-[day]",
+        "[year][month][day]",
+        "[month repr:long case_sensitive:false] [day padding:none], [year]",
+        "[month repr:short case_sensitive:false] [day padding:none], [year]",
+        "[month padding:none]/[day padding:none]/[year]",
+    ]
+    .iter()
+    .find_map(|pattern| {
+        let format = time::format_description::parse_borrowed::<2>(pattern).ok()?;
+        time::Date::parse(&date, &format)
+            .ok()
+            .map(|day| day.to_string())
+    })
+}
+
+fn cover_period(
+    doc: Option<&IxbrlDocument>,
+    header: Option<&String>,
+    amended: bool,
+    issues: &mut BTreeSet<String>,
+) -> Option<String> {
+    use super::types::XbrlPeriod;
+    let mut dates = BTreeSet::new();
+    if let Some(raw) = header {
+        if let Some(day) = report_date(raw) {
+            dates.insert(day);
+        } else {
+            issues.insert("invalid submission period end".into());
+        }
+    }
+    for fact in doc.into_iter().flat_map(|d| &d.facts).filter(|f| !f.nil) {
+        match fact.concept.as_str() {
+            "dei:AmendmentFlag" => {
+                let flag = match fact.text.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" => Some(true),
+                    "false" | "0" | "no" => Some(false),
+                    _ => None,
+                };
+                if flag != Some(amended) {
+                    issues.insert("cover amendment flag unclear or inconsistent with form".into());
+                }
+            }
+            "dei:DocumentPeriodEndDate" => {
+                let Some(day) = report_date(&fact.text) else {
+                    issues.insert("unrecognized cover period end".into());
+                    continue;
+                };
+                let context_end =
+                    doc.and_then(|d| d.contexts.get(&fact.context_ref))
+                        .and_then(|c| match &c.period {
+                            XbrlPeriod::Duration { end, .. }
+                            | XbrlPeriod::Instant { date: end } => Some(end),
+                            XbrlPeriod::Forever => None,
+                        });
+                if context_end != Some(&day) {
+                    issues.insert("cover period end lacks a matching XBRL context".into());
+                }
+                dates.insert(day);
+            }
+            _ => {}
+        }
+    }
+    if dates.len() > 1 {
+        issues.insert("conflicting report period ends".into());
+        return None;
+    }
+    dates.pop_first()
 }
 
 /// Parse HTML, text or a complete EDGAR submission. Visible lines include the
@@ -436,42 +552,88 @@ pub fn parse(
             }
         }
     }
-    let inline_xbrl = match parse_ixbrl(part.body.as_bytes()) {
-        Ok(doc) => {
-            if doc.truncated {
-                issues.insert("inline XBRL parser limit reached".into());
+    let inline_xbrl = if !markup(part.body) {
+        None
+    } else {
+        match parse_ixbrl(part.body.as_bytes()) {
+            Ok(doc) => {
+                if doc.truncated {
+                    issues.insert("inline XBRL parser limit reached".into());
+                }
+                for fact in &doc.facts {
+                    if fact.concept.starts_with("dei:") && !fact.nil {
+                        cover_facts
+                            .entry(fact.concept.clone())
+                            .or_default()
+                            .insert(fact.text.clone());
+                    }
+                    if fact.concept == "dei:DocumentType"
+                        && !fact.text.trim().eq_ignore_ascii_case(part.kind)
+                    {
+                        issues.insert("inline form type mismatch".into());
+                    }
+                    if fact.concept == "dei:EntityCentralIndexKey"
+                        && cik.is_some_and(|id| {
+                            id.trim_start_matches('0') != fact.text.trim().trim_start_matches('0')
+                        })
+                    {
+                        issues.insert("inline issuer CIK mismatch".into());
+                    }
+                }
+                if doc.facts.is_empty() {
+                    None
+                } else {
+                    Some(doc)
+                }
             }
-            for fact in &doc.facts {
-                if fact.concept.starts_with("dei:") && !fact.nil {
-                    cover_facts
-                        .entry(fact.concept.clone())
-                        .or_default()
-                        .insert(fact.text.clone());
-                }
-                if fact.concept == "dei:DocumentType"
-                    && !fact.text.trim().eq_ignore_ascii_case(part.kind)
-                {
-                    issues.insert("inline form type mismatch".into());
-                }
-                if fact.concept == "dei:EntityCentralIndexKey"
-                    && cik.is_some_and(|id| {
-                        id.trim_start_matches('0') != fact.text.trim().trim_start_matches('0')
-                    })
-                {
-                    issues.insert("inline issuer CIK mismatch".into());
-                }
-            }
-            if doc.facts.is_empty() {
+            Err(e) => {
+                issues.insert(format!("inline XBRL unavailable: {e}"));
                 None
-            } else {
-                Some(doc)
             }
-        }
-        Err(e) => {
-            issues.insert(format!("inline XBRL unavailable: {e}"));
-            None
         }
     };
+    let report_period_end = cover_period(
+        inline_xbrl.as_ref(),
+        submission_header.get("period_end"),
+        amendment,
+        &mut issues,
+    );
+    let mut identities = BTreeSet::new();
+    for id in submission_header.get("cik").into_iter().chain(
+        cover_facts
+            .get("dei:EntityCentralIndexKey")
+            .into_iter()
+            .flatten(),
+    ) {
+        let raw = id.trim();
+        let norm = raw.trim_start_matches('0');
+        if norm.is_empty() || raw.len() > 10 || !raw.bytes().all(|b| b.is_ascii_digit()) {
+            issues.insert("invalid issuer CIK in filing".into());
+        } else {
+            identities.insert(norm);
+        }
+    }
+    if identities.len() > 1 {
+        issues.insert("conflicting issuer CIKs in filing".into());
+    }
+    if let Some(doc) = &inline_xbrl {
+        for fact in doc
+            .facts
+            .iter()
+            .filter(|f| f.concept == "dei:EntityCentralIndexKey" && !f.nil)
+        {
+            let valid = doc.contexts.get(&fact.context_ref).is_some_and(|ctx| {
+                matches!(
+                    ctx.entity_scheme.as_str(),
+                    "http://www.sec.gov/CIK" | "https://www.sec.gov/CIK"
+                ) && ctx.entity_id.trim_start_matches('0')
+                    == fact.text.trim().trim_start_matches('0')
+            });
+            if !valid {
+                issues.insert("cover CIK lacks a matching SEC context".into());
+            }
+        }
+    }
     let mut attachments = Vec::new();
     for other in others {
         let mut rendered = None;
@@ -501,8 +663,45 @@ pub fn parse(
     {
         issues.insert("expected issuer CIK cannot be verified from document".into());
     }
-    if !annual && labels.contains("9.01") && attachments.is_empty() {
-        issues.insert("Item 9.01 present without embedded attachments".into());
+    if !annual && labels.contains("9.01") {
+        let mut exhibits = BTreeSet::new();
+        for attachment in &attachments {
+            if !attachment.kind.starts_with("EX-") || attachment.kind.starts_with("EX-101") {
+                continue;
+            }
+            if let Some(name) = attachment.filename.as_deref()
+                && attachment.lines.as_ref().is_some_and(|l| !l.is_empty())
+            {
+                if !exhibits.insert(name) {
+                    issues.insert(format!("duplicate exhibit {name}"));
+                }
+            } else {
+                issues.insert(format!("{} exhibit text unavailable", attachment.kind));
+            }
+        }
+        if exhibits.is_empty() {
+            issues.insert("Item 9.01 present without embedded readable exhibits".into());
+        } else {
+            for link in &links {
+                let name = link
+                    .split(['#', '?'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim_start_matches("./");
+                let lower = name.to_ascii_lowercase();
+                if !name.contains('/')
+                    && [".htm", ".html", ".txt", ".pdf"]
+                        .iter()
+                        .any(|s| lower.ends_with(s))
+                    && Some(name) != part.name
+                    && !exhibits.contains(name)
+                {
+                    issues.insert(format!(
+                        "linked document {name} missing from readable exhibits"
+                    ));
+                }
+            }
+        }
     }
     let accession = text
         .split_once("<DOCUMENT>")
@@ -518,6 +717,7 @@ pub fn parse(
         accession,
         submission_header,
         cover_facts,
+        report_period_end,
         amendment,
         lines,
         items,
@@ -606,6 +806,103 @@ PUBLIC DOCUMENT COUNT: 2
         assert!(v.issues.iter().any(|s| s.contains("without embedded")));
         assert!(parse(text, Some("8-K"), Some("0"), None).is_err());
         assert!(parse(text, Some("10-K"), None, Some("2.02")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn shared_and_plain_headings_preserve_non_reliance() -> Result<()> {
+        for heading in [
+            "Items 2.02 and 4.02",
+            "Item 2.02, Item 4.02",
+            "Item 2.02 and Item 4.02",
+        ] {
+            let html = format!(
+                "<p>{heading} - Corrected results</p><p>Revised financials.</p><p>Item 8.01 Other events</p><p>Other news.</p>"
+            );
+            let doc = parse(html.as_bytes(), Some("8-K"), None, None)?;
+            assert_eq!(
+                doc.items
+                    .iter()
+                    .map(|i| i.item.as_str())
+                    .collect::<Vec<_>>(),
+                ["2.02", "4.02", "8.01"]
+            );
+            assert!(doc.issues.iter().any(|i| i.contains("combined 8-K")));
+        }
+        let plain=b"Item 2.02 Results\nRevenue < $50m.\nItem 4.02 Non-Reliance\nPrior statements unreliable.";
+        let doc = parse(plain, Some("8-K"), None, None)?;
+        assert!(doc.issues.is_empty(), "{:?}", doc.issues);
+        assert!(doc.items.iter().any(|i| i.item == "4.02"));
+        Ok(())
+    }
+
+    #[test]
+    fn unrelated_files_do_not_satisfy_exhibit_disclosure() -> Result<()> {
+        let xml = br#"<DOCUMENT>
+<TYPE>8-K
+<FILENAME>report.htm
+<TEXT><p>Item 9.01 Exhibits</p><a href="release.htm">99.1 Earnings release</a></TEXT></DOCUMENT>
+<DOCUMENT>
+<TYPE>XML
+<FILENAME>summary.xml
+<TEXT><root/></TEXT></DOCUMENT>"#;
+        let report = parse(xml, None, None, None)?;
+        assert!(report.issues.iter().any(|i| i.contains("without embedded")));
+        let another = String::from_utf8_lossy(xml)
+            .replace(">XML", ">EX-99.2")
+            .replace("summary.xml", "other.htm")
+            .replace("<root/>", "Different exhibit");
+        let report = parse(another.as_bytes(), None, None, None)?;
+        assert!(
+            report.issues.iter().any(|i| i.contains("release.htm")),
+            "{:?}",
+            report.issues
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn conflicting_ciks_are_flagged_even_without_requested_issuer() -> Result<()> {
+        let fact = r#"<ix:nonNumeric name="dei:EntityCentralIndexKey" contextRef="c">0000000002</ix:nonNumeric>"#;
+        let body = format!("<p>Item 8.01 Other events</p><p>News.</p>{fact}");
+        let submission = format!(
+            "CENTRAL INDEX KEY: 0000000001\n<DOCUMENT>\n<TYPE>8-K\n<FILENAME>report.htm\n<TEXT>{body}</TEXT></DOCUMENT>"
+        );
+        let mixed = format!("{body}{}", fact.replace("0000000002", "0000000001"));
+        for raw in [submission, mixed] {
+            let report = parse(raw.as_bytes(), Some("8-K"), None, None)?;
+            assert!(
+                report
+                    .issues
+                    .iter()
+                    .any(|i| i.contains("conflicting issuer CIK"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn annual_cover_must_agree_with_period_and_amendment_status() -> Result<()> {
+        let raw = r#"<xbrli:context id="fy"><xbrli:entity><xbrli:identifier scheme="http://www.sec.gov/CIK">0000000001</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>2023-10-01</xbrli:startDate><xbrli:endDate>2024-09-28</xbrli:endDate></xbrli:period></xbrli:context>
+        <ix:nonNumeric name="dei:DocumentPeriodEndDate" contextRef="fy">September 28, 2024</ix:nonNumeric>
+        <ix:nonNumeric name="dei:AmendmentFlag" contextRef="fy">false</ix:nonNumeric>
+        <p>Item 1 Business</p><p>Retail.</p><p>Item 1A Risks</p><p>Demand.</p>
+        <p>Item 7 Discussion</p><p>Results.</p><p>Item 8 Financial statements</p><p>Accounts.</p>
+        <p>Item 9A Controls</p><p>Opinion.</p><p>Item 15 Exhibits</p><p>Index.</p>"#;
+        let annual = |s: &str| parse(s.as_bytes(), Some("10-K"), None, None);
+        let valid = annual(raw)?;
+        assert_eq!(valid.report_period_end.as_deref(), Some("2024-09-28"));
+        assert!(valid.issues.is_empty(), "{:?}", valid.issues);
+        let wrong = annual(&raw.replace("28, 2024", "28, 2023"))?;
+        assert!(wrong.issues.iter().any(|s| s.contains("cover period end")));
+        let amended = annual(&raw.replace("false", "true"))?;
+        assert!(amended.issues.iter().any(|s| s.contains("amendment flag")));
+        let submitted = format!(
+            "CONFORMED PERIOD OF REPORT: 20230928\n<DOCUMENT>\n<TYPE>10-K\n<TEXT>{raw}</TEXT></DOCUMENT>"
+        );
+        let conflict = annual(&submitted)?;
+        assert!(conflict.report_period_end.is_none());
+        assert!(conflict.issues.contains("conflicting report period ends"));
         Ok(())
     }
 }

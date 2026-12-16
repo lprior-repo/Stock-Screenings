@@ -12,6 +12,32 @@ pub(super) struct Review {
     documents: Vec<Value>,
 }
 
+impl Review {
+    fn event(&mut self, accession: &str, code: &str) {
+        match code {
+            "4.02" => {
+                self.blockers.insert(format!(
+                    "{accession} non-reliance notice requires reconciliation"
+                ));
+            }
+            "1.03" | "1.05" | "2.04" | "2.06" | "3.01" | "4.01" => {
+                self.blockers
+                    .insert(format!("{accession} material event {code} requires review"));
+            }
+            _ => {}
+        }
+    }
+
+    fn index_events(&mut self, f: &model::FilingEvidence) {
+        if f.non_reliance {
+            self.event(&f.accession, "4.02");
+        }
+        for code in f.items.as_deref().unwrap_or_default().split(',') {
+            self.event(&f.accession, code.trim());
+        }
+    }
+}
+
 pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap<String, Review>> {
     fs::create_dir(dir)?;
     let since = sources::current_report_since(&s.as_of)?;
@@ -99,6 +125,10 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
             } else {
                 latest.is_some_and(|d| &f.filing_date >= d)
             };
+            // Preserve indexed warnings even if acquisition or text parsing fails.
+            if current && required {
+                review.index_events(f);
+            }
             let Some(payload) = entries.get(&(id, &dataset, source.as_str())) else {
                 if required {
                     review
@@ -128,6 +158,13 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
                     continue;
                 }
             };
+            if let Some(expected) = &f.report_date
+                && report.report_period_end.as_ref() != Some(expected)
+            {
+                report
+                    .issues
+                    .insert("report period missing or inconsistent with SEC index".into());
+            }
             if current {
                 if report.accession.as_ref() != Some(&f.accession)
                     || report.filename.as_ref() != Some(&f.primary_document)
@@ -139,22 +176,9 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
                 if f.items.as_deref().is_none_or(str::is_empty) {
                     report.issues.insert("8-K item metadata missing".into());
                 }
-                if f.non_reliance || report.items.iter().any(|i| i.item == "4.02") {
-                    review.blockers.insert(format!(
-                        "{} non-reliance notice requires reconciliation",
-                        f.accession
-                    ));
-                }
+                review.index_events(f);
                 for item in &report.items {
-                    if matches!(
-                        item.item.as_str(),
-                        "1.03" | "1.05" | "2.04" | "2.06" | "3.01" | "4.01"
-                    ) {
-                        review.blockers.insert(format!(
-                            "{} material event {} requires review",
-                            f.accession, item.item
-                        ));
-                    }
+                    review.event(&f.accession, &item.item);
                 }
             }
             if !report.issues.is_empty() {
@@ -176,4 +200,35 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
     }
     save(dir, "index.json", &reviews)?;
     Ok(reviews)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_preserves_material_events_without_primary_text() {
+        let mut review = Review::default();
+        review.index_events(&model::FilingEvidence {
+            form: "8-K/A".into(),
+            accession: "ref".into(),
+            filing_date: "2026-01-01".into(),
+            report_date: None,
+            primary_document: "missing.htm".into(),
+            items: Some("2.02, 4.02, 1.03".into()),
+            amended_annual: false,
+            non_reliance: false,
+        });
+        assert!(
+            review
+                .blockers
+                .contains("ref non-reliance notice requires reconciliation")
+        );
+        assert!(
+            review
+                .blockers
+                .contains("ref material event 1.03 requires review")
+        );
+        assert_eq!(review.blockers.len(), 2);
+    }
 }
