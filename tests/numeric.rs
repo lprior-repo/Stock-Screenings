@@ -1798,3 +1798,58 @@ fn same_accession_share_change_is_informational_and_does_not_unlock_price_value(
     );
     Ok(())
 }
+
+#[test]
+fn nonpositive_book_never_passes_a_price_to_book_anchor() -> TestResult {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let (policy, bytes) = policy::load(&root.join("policy.toml"))?;
+    let mut snapshot = refresh(
+        &RefreshOptions {
+            as_of: "2026-12-02".into(),
+            captured_at: "2026-12-03T00:00:00Z".into(),
+            fixture: Some(root.join("fixtures/synthetic")),
+            etf_holdings: None,
+            sec_text: SecTextMode::IndexOnly,
+        },
+        &policy,
+        &sha256(&bytes),
+    )?
+    .snapshot;
+    let issuer_id = snapshot
+        .securities
+        .iter()
+        .find(|s| s.ticker == "FULL")
+        .ok_or("ticker")?
+        .issuer_id
+        .clone();
+    for book in [Decimal::NEGATIVE_ONE, Decimal::ZERO] {
+        let latest = snapshot
+            .issuers
+            .iter_mut()
+            .find(|i| i.id == issuer_id)
+            .and_then(|i| i.annuals.last_mut())
+            .ok_or("annual")?;
+        assert!(
+            latest
+                .fields
+                .get("netIncome")
+                .and_then(Observation::amount)
+                .is_some_and(|v| v > Decimal::ZERO)
+        );
+        let Some(Observation::Value { amount, .. }) =
+            latest.fields.get_mut("totalStockholdersEquity")
+        else {
+            return Err("missing fixture equity".into());
+        };
+        *amount = book;
+        let full = screen(&snapshot, &policy)?
+            .into_iter()
+            .find(|r| r.ticker == "FULL")
+            .ok_or("result")?;
+        assert!(matches!(
+            full.anchors.pe_times_book,
+            NumericValue::NotApplicable(_)
+        ));
+    }
+    Ok(())
+}

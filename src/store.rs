@@ -973,6 +973,23 @@ fn filing_receipt_matches(reference: &PayloadRef, parent: &Snapshot) -> bool {
     let Some(cik) = issuer.cik.as_deref() else {
         return false;
     };
+    if reference.dataset == Dataset::CurrentReport {
+        let Ok(since) = crate::sources::current_report_since(&parent.as_of) else {
+            return false;
+        };
+        return issuer.filings.iter().any(|f| {
+            matches!(f.form.as_str(), "8-K" | "8-K/A")
+                && f.filing_date >= since
+                && f.filing_date <= parent.as_of
+                && reference.source
+                    == format!(
+                        "sec/Archives/edgar/data/{}/{}/{}.txt",
+                        cik.trim_start_matches('0'),
+                        f.accession.replace('-', ""),
+                        f.accession
+                    )
+        });
+    }
     issuer.filings.iter().any(|filing| {
         filing_matches_dataset(&filing.form, &reference.dataset)
             && filing.filing_date <= parent.as_of
@@ -1002,8 +1019,10 @@ fn xom_predecessor_receipt_matches(reference: &PayloadRef, snapshot: &Snapshot) 
 
 fn filing_matches_dataset(form: &str, dataset: &Dataset) -> bool {
     match dataset {
-        Dataset::AnnualReport => matches!(form, "10-K" | "20-F" | "40-F"),
-        Dataset::AnnualReportAmendment => matches!(form, "10-K/A" | "20-F/A" | "40-F/A"),
+        Dataset::AnnualReport => matches!(form, "10-K" | "10-KT" | "20-F" | "40-F"),
+        Dataset::AnnualReportAmendment => {
+            matches!(form, "10-K/A" | "10-KT/A" | "20-F/A" | "40-F/A")
+        }
         Dataset::QuarterlyReport => matches!(form, "10-Q" | "10-Q/A"),
         _ => false,
     }

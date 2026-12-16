@@ -6,10 +6,27 @@ use screener::{
 };
 use serde_json::Value;
 
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Counts {
+    pub(super) indexed: usize,
+    pub(super) parsed: usize,
+    pub(super) flagged: usize,
+    pub(super) missing: usize,
+    pub(super) failed: usize,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+pub(super) struct Coverage {
+    pub(super) annual: Counts,
+    pub(super) current: Counts,
+    pub(super) index_complete: bool,
+}
+
 #[derive(Default, Serialize)]
 pub(super) struct Review {
     pub(super) blockers: BTreeSet<String>,
     documents: Vec<Value>,
+    coverage: Coverage,
 }
 
 impl Review {
@@ -38,7 +55,12 @@ impl Review {
     }
 }
 
-pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap<String, Review>> {
+pub(super) fn review(
+    store: &Store,
+    s: &Snapshot,
+    dir: &Path,
+    full: bool,
+) -> Result<BTreeMap<String, Review>> {
     fs::create_dir(dir)?;
     let since = sources::current_report_since(&s.as_of)?;
     let mut reviews = BTreeMap::new();
@@ -92,7 +114,8 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
         if latest.is_none() {
             review.blockers.insert("no indexed 10-K available".into());
         }
-        if issuer.filing_history_complete != Some(true) {
+        review.coverage.index_complete = issuer.filing_history_complete == Some(true);
+        if !review.coverage.index_complete {
             review
                 .blockers
                 .insert("SEC filing history incomplete".into());
@@ -103,6 +126,9 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
             .filter(|f| filing::supported(&f.form) && f.filing_date <= s.as_of)
         {
             let current = f.form.starts_with("8-");
+            if current && f.filing_date < since {
+                continue;
+            }
             let dataset = if current {
                 Dataset::CurrentReport
             } else if f.amended_annual {
@@ -120,16 +146,19 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
                 cik.trim_start_matches('0'),
                 f.accession.replace('-', "")
             );
-            let required = if current {
-                f.filing_date >= since
-            } else {
-                latest.is_some_and(|d| &f.filing_date >= d)
-            };
+            let required = current || full || latest.is_some_and(|d| &f.filing_date >= d);
             // Preserve indexed warnings even if acquisition or text parsing fails.
-            if current && required {
+            if current {
                 review.index_events(f);
             }
+            let counts = if current {
+                &mut review.coverage.current
+            } else {
+                &mut review.coverage.annual
+            };
+            counts.indexed = counts.indexed.saturating_add(1);
             let Some(payload) = entries.get(&(id, &dataset, source.as_str())) else {
+                counts.missing = counts.missing.saturating_add(1);
                 if required {
                     review
                         .blockers
@@ -149,6 +178,7 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
             let mut report = match parsed {
                 Ok(v) => v,
                 Err(e) => {
+                    counts.failed = counts.failed.saturating_add(1);
                     review
                         .blockers
                         .insert(format!("{} {} parse failed", f.form, f.accession));
@@ -165,6 +195,7 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
                     .issues
                     .insert("report period missing or inconsistent with SEC index".into());
             }
+            counts.parsed = counts.parsed.saturating_add(1);
             if current {
                 if report.accession.as_ref() != Some(&f.accession)
                     || report.filename.as_ref() != Some(&f.primary_document)
@@ -176,12 +207,17 @@ pub(super) fn review(store: &Store, s: &Snapshot, dir: &Path) -> Result<BTreeMap
                 if f.items.as_deref().is_none_or(str::is_empty) {
                     report.issues.insert("8-K item metadata missing".into());
                 }
-                review.index_events(f);
                 for item in &report.items {
                     review.event(&f.accession, &item.item);
                 }
             }
             if !report.issues.is_empty() {
+                let counts = if current {
+                    &mut review.coverage.current
+                } else {
+                    &mut review.coverage.annual
+                };
+                counts.flagged = counts.flagged.saturating_add(1);
                 review.blockers.insert(format!(
                     "{} {} parsing requires review",
                     f.form, f.accession

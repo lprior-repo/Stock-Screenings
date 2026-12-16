@@ -712,6 +712,29 @@ fn column_optional_items(recent: &Value, expected: usize, index: usize) -> Resul
     }
 }
 
+pub(super) fn watchlist_request(
+    filing: &FilingEvidence,
+    issuer: &str,
+    cik: &str,
+    since: &str,
+    as_of: &str,
+) -> Result<Option<Request>> {
+    if filing.filing_date.as_str() > as_of {
+        return Ok(None);
+    }
+    let dataset = match filing.form.as_str() {
+        "8-K" | "8-K/A" if filing.filing_date.as_str() >= since => {
+            let mut request = complete_request(cik, &filing.accession)?;
+            request.subject = Some(issuer.into());
+            return Ok(Some(request));
+        }
+        "10-K" | "10-KT" => Dataset::AnnualReport,
+        "10-K/A" | "10-KT/A" => Dataset::AnnualReportAmendment,
+        _ => return Ok(None),
+    };
+    request(&Document::from(filing), dataset, issuer, cik).map(Some)
+}
+
 pub(super) fn complete_request(cik: &str, accession: &str) -> Result<Request> {
     validate_document(accession, "submission.txt")?;
     if cik.len() != 10
@@ -960,6 +983,43 @@ mod annual_selection_tests {
             amended_annual: form.ends_with("/A"),
             non_reliance: false,
         }
+    }
+
+    #[test]
+    fn watchlist_uses_complete_current_submissions_and_separate_annual_amendments()
+    -> crate::error::Result<()> {
+        use crate::model::Dataset;
+        let request = |form: &str, date: &str| {
+            super::watchlist_request(
+                &filing(form, "0000123456-25-000001", date, None),
+                "cik:0000123456",
+                "0000123456",
+                "2025-12-15",
+                "2026-12-15",
+            )
+        };
+        for form in ["8-K", "8-K/A"] {
+            assert!(request(form, "2025-12-14")?.is_none());
+            assert!(request(form, "2026-12-16")?.is_none());
+            let row = request(form, "2025-12-15")?
+                .ok_or_else(|| crate::error::Error::Invalid("8-K missing".into()))?;
+            assert_eq!(row.dataset, Dataset::CurrentReport);
+            assert_eq!(
+                row.source(false),
+                "sec/Archives/edgar/data/123456/000012345625000001/0000123456-25-000001.txt"
+            );
+        }
+        assert_eq!(
+            request("10-K/A", "2018-02-23")?.map(|r| r.dataset),
+            Some(Dataset::AnnualReportAmendment)
+        );
+        assert_eq!(
+            request("10-KT", "2018-02-23")?.map(|r| r.dataset),
+            Some(Dataset::AnnualReport)
+        );
+        assert!(request("10-K", "2027-01-01")?.is_none());
+        assert!(request("10-Q", "2026-06-01")?.is_none());
+        Ok(())
     }
 
     fn documents(filings: Vec<FilingEvidence>) -> Documents {

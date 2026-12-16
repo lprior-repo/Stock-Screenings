@@ -49,6 +49,7 @@ struct Checks {
 }
 #[derive(Deserialize)]
 struct FilingChecks {
+    coverage: filings::Coverage,
     blockers: BTreeSet<String>,
 }
 #[derive(Deserialize)]
@@ -96,7 +97,9 @@ pub(super) struct Findings {
     #[serde(skip)]
     pub(super) hash: String,
     filing_alerts: Vec<String>,
+    filings: filings::Coverage,
     annual_fields: Counts,
+    provider_vs_sec: Counts,
     provider_arithmetic: Counts,
     nasdaq_ratios: Counts,
     disagreements: Vec<String>,
@@ -121,6 +124,7 @@ pub(super) fn summarize(
     } = serde_json::from_slice(bytes)?;
     let mut result = Findings {
         hash: hash.into(),
+        filings: filings.coverage,
         ..Findings::default()
     };
     for alert in filings.blockers {
@@ -170,6 +174,9 @@ pub(super) fn summarize(
         let end = year.period_end;
         for (name, field) in year.fields {
             result.annual_fields.count(&field.status);
+            if let Some(outcome) = &field.provider_vs_sec {
+                result.provider_vs_sec.count(outcome);
+            }
             if matches!(field.status, Outcome::Conflict)
                 || matches!(field.provider_vs_sec, Some(Outcome::Conflict))
             {
@@ -205,6 +212,9 @@ pub(super) fn summarize(
             }
         }
     }
+    if result.provider_vs_sec.conflict > 0 {
+        result.follow_up.push("Reconcile the provider and SEC amounts against the filing. Check the concepts and any debt or lease components before using the figures.".into());
+    }
     if result.nasdaq_ratios.conflict > 0 {
         result.follow_up.push(
             "Reconcile ratio inputs against the same fiscal period and accounting definitions."
@@ -227,11 +237,33 @@ pub(super) fn render(md: &mut String, reviews: &Reviews) {
             md.push_str(&format!("- **{ticker}** {alert}\n"));
         }
     }
-    md.push_str("\nEach cell shows **matched / conflicting / unavailable**. A dash means no checks ran in that group. Annual fields use the snapshot’s financial basis. Arithmetic checks a provider against itself.\n\n| Security | Annual fields | Provider arithmetic | Nasdaq ratios |\n|---|---:|---:|---:|\n");
+    md.push_str("\n### Filing coverage\n\nCounts show parsed / indexed documents including amendments. The 8-K window covers the trailing year. Flagged documents parsed but need review. An incomplete index may omit filings. See the [filing index](filings/index.json) for individual findings.\n\n| Security | 10-K | 8-K | Missing | Parse errors | Flagged | Index history |\n|---|---:|---:|---:|---:|---:|---|\n");
+    for (ticker, r) in reviews {
+        let a = &r.filings.annual;
+        let c = &r.filings.current;
+        md.push_str(&format!(
+            "| {ticker} | {} / {} | {} / {} | {} | {} | {} | {} |\n",
+            a.parsed,
+            a.indexed,
+            c.parsed,
+            c.indexed,
+            a.missing.saturating_add(c.missing),
+            a.failed.saturating_add(c.failed),
+            a.flagged.saturating_add(c.flagged),
+            if r.filings.index_complete {
+                "complete"
+            } else {
+                "incomplete"
+            }
+        ));
+    }
+    md.push_str("\n### Financial comparisons\n");
+    md.push_str("\nEach cell shows **matched / conflicting / unavailable**. A dash means no checks ran in that group. Annual fields compare SEC mappings with filing text on SEC-based snapshots, or provider values with SEC mappings on feed-based snapshots. The provider vs SEC column counts only periods with a provider row. Arithmetic checks a provider against itself.\n\n| Security | Annual fields | Provider vs SEC | Provider arithmetic | Nasdaq ratios |\n|---|---:|---:|---:|---:|\n");
     for (ticker, r) in reviews {
         md.push_str(&format!(
-            "| {ticker} | {} | {} | {} |\n",
+            "| {ticker} | {} | {} | {} | {} |\n",
             r.annual_fields.display(),
+            r.provider_vs_sec.display(),
             r.provider_arithmetic.display(),
             r.nasdaq_ratios.display()
         ));
@@ -261,10 +293,10 @@ mod tests {
     #[test]
     fn distinguishes_missing_ratios_from_conflicts_and_keeps_subcent_quotes() -> Result<()> {
         let report = json!({
-            "filings":{"blockers":["notice non-reliance notice requires reconciliation"]},
+            "filings":{"coverage":filings::Coverage::default(),"blockers":["notice non-reliance notice requires reconciliation"]},
             "snapshot_checks":{
                 "exact_usd_close":"327.68", "nasdaq_display_comparison":"matched",
-                "annuals":[{"period_end":"2025-12-31","fields":{"netIncome":{"status":"unavailable"}},
+                "annuals":[{"period_end":"2025-12-31","fields":{"netIncome":{"status":"unavailable","provider_vs_sec":"conflict","provider":"42","sec":"43"}},
                     "provider_arithmetic":{"balance_sheet":"matched"},
                     "nasdaq_ratio_checks":{"current_ratio":"unavailable","net_margin":"conflict"},
                     "ratios":{"net_margin":"0.20"}}]
@@ -279,7 +311,8 @@ mod tests {
         assert_eq!(summary.nasdaq_ratios.display(), "0 / 1 / 1");
         assert_eq!(summary.annual_fields.display(), "0 / 0 / 1");
         assert_eq!(summary.provider_arithmetic.display(), "1 / 0 / 0");
-        assert_eq!(summary.disagreements.len(), 2);
+        assert_eq!(summary.provider_vs_sec.display(), "0 / 1 / 0");
+        assert_eq!(summary.disagreements.len(), 3);
         assert!(
             summary
                 .disagreements

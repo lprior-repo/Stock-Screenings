@@ -95,6 +95,41 @@ pub fn capture_sec_quarters(
     capture_sec_documents(snapshot, policy, stage, requests.into_iter().flatten())
 }
 
+/// Supplement a small snapshot from its frozen index. Keep all amendments,
+/// including earlier ones for the same period. Do not infer an absent document
+/// from the newest filing or change the parent financials.
+pub fn capture_watchlist_filings(
+    snapshot: &mut Snapshot,
+    policy: &Policy,
+    stage: &mut StagingStore,
+) -> Result<()> {
+    if snapshot.securities.is_empty() || snapshot.securities.len() > MAX_SCREEN_TICKERS {
+        return Err(Error::Limit(
+            "full filing review requires 1–25 securities".into(),
+        ));
+    }
+    let since = current_report_since(&snapshot.as_of)?;
+    let mut requests = Vec::new();
+    for issuer in &snapshot.issuers {
+        let Some(cik) = issuer.cik.as_deref() else {
+            continue;
+        };
+        for filing in &issuer.filings {
+            if let Some(request) =
+                sec::watchlist_request(filing, &issuer.id, cik, &since, &snapshot.as_of)?
+            {
+                requests.push(request);
+                if requests.len() > 1000 {
+                    return Err(Error::Limit(
+                        "over 1,000 indexed filings, split the watchlist".into(),
+                    ));
+                }
+            }
+        }
+    }
+    capture_sec_documents(snapshot, policy, stage, requests.into_iter())
+}
+
 /// Capture selected original annual filings and the latest known amendment per period.
 pub fn capture_sec_history(
     snapshot: &mut Snapshot,
@@ -104,9 +139,9 @@ pub fn capture_sec_history(
     periods: usize,
 ) -> Result<()> {
     let mut issuer_ids = std::collections::BTreeSet::new();
-    if !(1..=5).contains(&periods) || tickers.is_empty() || tickers.len() > 200 {
+    if !(1..=12).contains(&periods) || tickers.is_empty() || tickers.len() > 200 {
         return Err(Error::Invalid(
-            "annual evidence requires 1–200 tickers and 1–5 fiscal periods".into(),
+            "annual evidence requires 1–200 tickers and 1–12 fiscal periods".into(),
         ));
     }
     for ticker in tickers {
@@ -201,6 +236,7 @@ fn capture_sec_documents(
                 && matches!(
                     payload.dataset,
                     Dataset::QuarterlyReport
+                        | Dataset::CurrentReport
                         | Dataset::AnnualReport
                         | Dataset::AnnualReportAmendment
                         | Dataset::Proxy

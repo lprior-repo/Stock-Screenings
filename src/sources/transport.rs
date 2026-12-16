@@ -800,7 +800,7 @@ impl LiveProvider {
                 policy.data.feed_spacing_ms.max(505),
             ))),
             sec_pacing: Arc::new(RequestPacing::new(Duration::from_millis(
-                policy.data.sec_spacing_ms,
+                policy.data.sec_spacing_ms.max(205),
             ))),
             sponsor_pacing: Arc::new(RequestPacing::new(feed_spacing)),
             alpaca_pacing: Arc::new(RequestPacing::new(Duration::from_millis(

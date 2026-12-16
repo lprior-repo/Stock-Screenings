@@ -125,7 +125,7 @@ enum Command {
         #[arg(long, required = true, value_delimiter = ',')]
         ticker: Vec<String>,
         /// Number of distinct recent fiscal periods to inspect per issuer.
-        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=5))]
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=12))]
         periods: u8,
     },
     /// Capture exact-date closes and dated split evidence from the configured providers.
@@ -1500,6 +1500,25 @@ fn refresh_sec_filings(
     parent_id: &str,
     history: Option<(&[String], usize)>,
 ) -> Result<()> {
+    supplement_filings(root, parent_id, |snapshot, policy, stage| {
+        if let Some((tickers, periods)) = history {
+            sources::capture_sec_history(snapshot, policy, stage, tickers, periods)
+        } else {
+            sources::capture_sec_quarters(snapshot, policy, stage)
+        }
+    })
+    .map(|_| ())
+}
+
+fn supplement_filings(
+    root: &Path,
+    parent_id: &str,
+    capture: impl FnOnce(
+        &mut model::Snapshot,
+        &policy::Policy,
+        &mut screener::store::StagingStore,
+    ) -> Result<()>,
+) -> Result<String> {
     let mut store = Store::open(root)?;
     let mut snapshot = store.verify_manifest(parent_id)?;
     if snapshot.mode != model::SnapshotMode::Live
@@ -1515,18 +1534,26 @@ fn refresh_sec_filings(
     let policy: policy::Policy = toml::from_str(policy_text)?;
     policy.validate_filter4()?;
     let start = snapshot.payloads.len();
+    let attempts = snapshot.attempts.len();
+    let gaps = snapshot.gaps.len();
     snapshot.captured_at = acquisition_time(None)?;
     let mut stage = store.begin_stage()?;
-    if let Some((tickers, periods)) = history {
-        sources::capture_sec_history(&mut snapshot, &policy, &mut stage, tickers, periods)?;
-    } else {
-        sources::capture_sec_quarters(&mut snapshot, &policy, &mut stage)?;
+    capture(&mut snapshot, &policy, &mut stage)?;
+    if snapshot.payloads.len() == start
+        && snapshot.attempts.len() == attempts
+        && snapshot.gaps.len() == gaps
+    {
+        emit(&format!(
+            "SEC filing supplement {parent_id} | no new requests needed\n"
+        ))?;
+        return Ok(parent_id.to_owned());
     }
     let added = snapshot.payloads.len().saturating_sub(start);
     let id = store.publish_sec_filing_supplement(parent_id, snapshot, &stage)?;
     emit(&format!(
         "SEC filing supplement {id} | parent {parent_id} | new filing receipts {added}\n"
-    ))
+    ))?;
+    Ok(id)
 }
 
 fn derive_sec_snapshot(root: &Path, parent_id: &str, captured_at: &str) -> Result<String> {

@@ -40,6 +40,9 @@ pub(super) struct Options {
     /// Skip public network checks. Fixtures always require this option.
     #[arg(long, requires = "snapshot", conflicts_with = "provider")]
     offline: bool,
+    /// Supplement all indexed annual filings and trailing-year 8-K submissions (including amendments).
+    #[arg(long, conflicts_with = "offline")]
+    full_filings: bool,
     /// Do not use FMP for acquisition.
     #[arg(long)]
     free_sec: bool,
@@ -365,7 +368,12 @@ fn check_sources(
         reports: BTreeMap::new(),
         bodies: BTreeMap::new(),
     };
-    let filings = filings::review(store, snapshot, &options.output_dir.join("filings"))?;
+    let filings = filings::review(
+        store,
+        snapshot,
+        &options.output_dir.join("filings"),
+        options.full_filings,
+    )?;
     let receipts = market(root, snapshot, options, policy)?;
     let mut batch = if options.offline {
         None
@@ -534,6 +542,11 @@ pub(super) fn run(root: &Path, options: Options) -> Result<()> {
             acquired
         }
     };
+    let id = if options.full_filings {
+        super::supplement_filings(root, &id, sources::capture_watchlist_filings)?
+    } else {
+        id
+    };
     let store = Store::open_read_only(root)?;
     let snapshot = store.verify(&id)?;
     if !options.offline {
@@ -643,6 +656,12 @@ fn export(
             "sector":f4.sector_group,"valuation":f4.status,"exact_usd_close":price,"audit_sha256":hash,"review":findings}));
     }
     review::render(&mut md, reviews);
+    if !q.limitations.is_empty() {
+        md.push_str("\n### Qualification limits\n\n");
+        for reason in &q.limitations {
+            md.push_str(&format!("- {reason}\n"));
+        }
+    }
     md.push_str("\nReview the [source attempts](acquisition.json), [filing index](filings/index.json), [valuation and review questions](valuation.json) and [seven-filter worksheet](research.json). The worksheet separates submitted answers from unanswered questions. Estimates use the latest captured revisions.\n");
     if snapshot
         .gaps
@@ -666,7 +685,7 @@ fn export(
         dir,
         "summary.json",
         &json!({"run":run.id,"snapshot":q.snapshot_id,"as_of":snapshot.as_of,"mode":snapshot.mode,
-        "parent":snapshot.derived_from_snapshot,"offline":options.offline,"blocked":blocked,"strict_ok":strict_ok,
+        "parent":snapshot.derived_from_snapshot,"offline":options.offline,"full_filings":options.full_filings,"qualification_limits":q.limitations,"blocked":blocked,"strict_ok":strict_ok,
         "live_filing_qualification_passed":q.live_filing_qualification_passed,"checks":ledger,"securities":summaries,"required_questions":worksheets}),
     )?;
     super::emit(&format!(

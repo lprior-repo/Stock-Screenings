@@ -694,6 +694,15 @@ fn archived_current_report_surfaces_non_reliance_from_the_body_even_when_index_o
     );
     let index = fs::read_to_string(out.join("filings/index.json"))?;
     assert!(index.contains("index and primary text disagree on item 4.02"));
+    let index: serde_json::Value = serde_json::from_str(&index)?;
+    let coverage = index
+        .pointer("/cik:0000000001/coverage/current")
+        .ok_or("current coverage missing")?;
+    assert_eq!(coverage.get("parsed").and_then(|v| v.as_u64()), Some(1));
+    assert_eq!(coverage.get("flagged").and_then(|v| v.as_u64()), Some(1));
+    assert_eq!(coverage.get("failed").and_then(|v| v.as_u64()), Some(0));
+    let report = fs::read_to_string(out.join("report.md"))?;
+    assert!(report.contains("Filing coverage") && report.contains("Provider vs SEC"));
     let run = fs::read_to_string(out.join("run.json"))?;
     assert!(run.contains("non-reliance notice requires reconciliation"));
     Ok(())

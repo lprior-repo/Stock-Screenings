@@ -206,6 +206,11 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
     let title = tail
         .trim_start_matches([' ', '.', '|', ':', '-', '–', '—'])
         .to_ascii_lowercase();
+    // A quarterly-style label embedded in the financial statements is
+    // not the annual business section, even when the statements are longer.
+    if annual && label == "1" && title.starts_with("financial statements") {
+        return None;
+    }
     if [
         "of ",
         "in ",
@@ -225,6 +230,77 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
         return None;
     }
     Some(label)
+}
+
+// Some annual reports print a bare "PART II" and "Item 8" on every page.
+// Suppress those boundaries only in reports that also contain a titled heading
+// for the same item. The lines remain visible and part of the section hash.
+fn remove_running_heads(
+    lines: &[String],
+    cuts: &mut Vec<(usize, Vec<String>)>,
+    pattern: &regex::Regex,
+) {
+    let mut titled = BTreeSet::new();
+    let mut pairs = BTreeMap::<String, Vec<(usize, usize)>>::new();
+    for (idx, codes) in cuts.iter() {
+        let [label] = codes.as_slice() else { continue };
+        let Some(line) = lines.get(*idx) else {
+            continue;
+        };
+        let Some(tail) = pattern.captures(line).and_then(|c| c.get(2)) else {
+            continue;
+        };
+        if tail.as_str().contains(char::is_alphabetic) {
+            titled.insert(label.clone());
+        } else if tail.as_str().trim().is_empty()
+            && let Some(prev) = idx.checked_sub(1)
+            && lines.get(prev).is_some_and(|l| {
+                l.len() <= 10
+                    && matches!(
+                        l.to_ascii_uppercase().as_str(),
+                        "PART I" | "PART II" | "PART III" | "PART IV"
+                    )
+            })
+        {
+            pairs.entry(label.clone()).or_default().push((prev, *idx));
+        }
+    }
+    let mut skip = BTreeSet::new();
+    let repeated = pairs.values().any(|v| v.len() > 1);
+    for (label, positions) in pairs {
+        if repeated && titled.contains(&label) {
+            for (part, item) in positions {
+                skip.insert(part);
+                skip.insert(item);
+            }
+        }
+    }
+    // A page break can also repeat just "Part I". Keep the first
+    // boundary and any real transition between different parts.
+    let mut last_part = None;
+    cuts.retain(|(i, codes)| {
+        if skip.contains(i) {
+            return false;
+        }
+        if codes.is_empty()
+            && let Some(line) = lines.get(*i)
+        {
+            let header = line.trim_end_matches('.').to_ascii_uppercase();
+            if header.starts_with("PART ") {
+                let repeated = last_part.as_ref() == Some(&header);
+                last_part = Some(header);
+                return !repeated;
+            }
+        }
+        true
+    });
+}
+
+fn page_number(s: &str) -> bool {
+    let number = |v: &str| !v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit());
+    number(s)
+        || s.split_once(['-', '–', '—'])
+            .is_some_and(|(a, b)| number(a.trim()) && number(b.trim()))
 }
 
 fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Result<Vec<Item>> {
@@ -290,20 +366,22 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             cuts.push((idx, labels));
         }
     }
+    if annual {
+        remove_running_heads(lines, &mut cuts, &pattern);
+    }
     let mut candidates = BTreeMap::<String, Vec<(usize, usize, Option<usize>)>>::new();
     for (i, (start, codes)) in cuts.iter().enumerate() {
         let end = cuts.get(i.saturating_add(1)).map_or(lines.len(), |c| c.0);
         let body = lines.get(start.saturating_add(1)..end).unwrap_or_default();
         // A title followed by a stand-alone page number in a contents
         // table can be longer than an actual "None." disclosure.
-        let page = |s: &str| !s.is_empty() && s.len() <= 4 && s.bytes().all(|c| c.is_ascii_digit());
         let toc = annual
             && ((lines.get(*start).is_some_and(|l| l.len() <= 12)
-                && body.iter().take(2).any(|l| page(l)))
+                && body.iter().take(2).any(|l| page_number(l)))
                 || lines
                     .get(*start)
                     .and_then(|l| l.rsplit_once('|'))
-                    .is_some_and(|(_, n)| page(n.trim())));
+                    .is_some_and(|(_, n)| page_number(n.trim())));
         let score = if toc {
             None
         } else {
@@ -878,6 +956,43 @@ PUBLIC DOCUMENT COUNT: 2
                     .any(|i| i.contains("conflicting issuer CIK"))
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn annual_sections_span_page_headers_and_ignore_embedded_quarterly_labels() -> Result<()> {
+        let text=b"Item 1: Business\nProducts and customers.\nItem 8. Financial statements\nFirst page.\nPART II\nItem 8\nSecond page.\nPART II\nItem 8\nItem 1: Financial Statements\nConsolidated financial statements extending past the business section.\nItem 9. Changes\nDetails.";
+        let doc = parse(text, Some("10-K"), None, None)?;
+        let business = doc
+            .items
+            .iter()
+            .find(|i| i.item == "1")
+            .ok_or_else(|| Error::Invalid("business".into()))?;
+        assert_eq!(business.heading_line, 1);
+        let statements = doc
+            .items
+            .iter()
+            .find(|i| i.item == "8")
+            .ok_or_else(|| Error::Invalid("statements".into()))?;
+        assert_eq!(
+            (statements.heading_line, statements.end_line_inclusive),
+            (3, 11)
+        );
+        assert_eq!(doc.lines.len(), 13);
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_part_headers_do_not_end_a_business_description() -> Result<()> {
+        let doc=parse(b"Part I\nItem 1. Business\nCompetition\n1\nPart I\nRegulation\nPart II\nItem 5. Market\nPrices",Some("10-K"),None,None)?;
+        assert_eq!(doc.items.first().map(|i| i.end_line_inclusive), Some(6));
+        Ok(())
+    }
+
+    #[test]
+    fn contents_page_ranges_do_not_compete_with_short_exhibits() -> Result<()> {
+        let doc=parse(b"Item 15.\nExhibits, Financial Statement Schedules.\n39-42\nPart IV\nItem 15. Exhibits\nIndex.",Some("10-K"),None,None)?;
+        assert_eq!(doc.items.first().map(|i| i.heading_line), Some(5));
         Ok(())
     }
 
