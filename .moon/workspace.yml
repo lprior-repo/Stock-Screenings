@@ -1,0 +1,30 @@
+$schema: 'https://moonrepo.dev/schemas/workspace.json'
+versionConstraint: '>=2.6.10'
+
+vcs:
+  client: git
+  provider: github
+  defaultBranch: main
+
+projects:
+  stock-screenings: '.'
+
+pipeline:
+  installDependencies: false
+  syncWorkspace: false
+
+telemetry: false
+experiments:
+  casOutputsCache: true
+cache:
+  unstable_sharedWorktreeCache: true
+  cas:
+    maxSize: '1gib'
+    verifyIntegrity: true
+remote:
+  host: 'grpc://127.0.0.1:9092'
+  cache:
+    instanceName: stock-screenings
+    compression: zstd
+    verifyIntegrity: true
+    localReadOnly: false

@@ -1,0 +1,42 @@
+$schema: 'https://moonrepo.dev/schemas/tasks.json'
+
+fileGroups:
+  rust:
+    - '*.rs'
+    - 'src/**/*'
+    - 'crates/**/*'
+    - 'tests/**/*'
+    - 'fixtures/**/*'
+    - 'benches/**/*'
+    - 'examples/**/*'
+    - '.cargo/**/*'
+    - '.config/**/*'
+
+tasks:
+  fmt:
+    command: 'cargo fmt --all --check'
+    inputs: ['@group(rust)']
+    options:
+      runInCI: true
+  check:
+    command: 'cargo check --locked --workspace --all-targets'
+    inputs: &inputs ['@group(rust)']
+    options:
+      runInCI: true
+  lint-src:
+    command: 'cargo clippy --locked --workspace --lib --bins -- -D warnings -W clippy::all'
+    inputs: *inputs
+    options:
+      runInCI: true
+  test:
+    command: 'cargo test --locked --workspace'
+    inputs: *inputs
+    options:
+      cache: false
+      runInCI: true
+  build:
+    command: 'cargo build --locked --workspace'
+    inputs: *inputs
+    options:
+      cache: false
+      runInCI: false
