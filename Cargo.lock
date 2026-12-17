@@ -1346,6 +1346,7 @@ dependencies = [
  "time",
  "toml",
  "ureq",
+ "zip",
 ]
 
 [[package]]

@@ -1,4 +1,6 @@
-# EDGAR review queue
+# Initial EDGAR review queue
+
+See the [follow-up review](case-resolution.md) for the evidence on each accession. The original warnings below are preserved for comparison.
 
 The [December 15 watchlist review](edgar-validation.md) identified 42 filings that need a second look. The link opens the SEC source used for the check. Annual files link to the primary HTML and current reports link to complete submission text. A parser warning identifies an evidence gap. It does not establish an error by the issuer.
 

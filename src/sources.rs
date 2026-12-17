@@ -110,6 +110,9 @@ pub fn capture_watchlist_filings(
     }
     let since = current_report_since(&snapshot.as_of)?;
     let mut requests = Vec::new();
+    let mut indexed = 0_usize;
+    let mut bundles = Vec::new();
+    let mut annuals = Vec::new();
     for issuer in &snapshot.issuers {
         let Some(cik) = issuer.cik.as_deref() else {
             continue;
@@ -118,8 +121,45 @@ pub fn capture_watchlist_filings(
             if let Some(request) =
                 sec::watchlist_request(filing, &issuer.id, cik, &since, &snapshot.as_of)?
             {
+                indexed = indexed.saturating_add(1);
+                let folder = format!(
+                    "Archives/edgar/data/{}/{}",
+                    cik.trim_start_matches('0'),
+                    filing.accession.replace('-', "")
+                );
+                let metadata = |dataset, filename: &str| Request {
+                    dataset,
+                    subject: Some(issuer.id.clone()),
+                    service: Service::Sec,
+                    endpoint: format!("{folder}/{filename}"),
+                    query: Vec::new(),
+                };
+                let current = request.dataset == Dataset::CurrentReport;
                 requests.push(request);
-                if requests.len() > 1000 {
+                requests.push(metadata(
+                    Dataset::SecFilingDetail,
+                    &format!("{}-index.json", filing.accession),
+                ));
+                if current {
+                    requests.push(metadata(Dataset::SecFilingDirectory, "index.json"));
+                    bundles.push((
+                        format!("sec/{folder}/{}.txt", filing.accession),
+                        metadata(
+                            Dataset::SecFilingBundle,
+                            &format!("{}.zip", filing.accession),
+                        ),
+                    ));
+                }
+                if !current {
+                    annuals.push((
+                        format!("sec/{folder}/{}-index.json", filing.accession),
+                        metadata(
+                            Dataset::SecFilingBundle,
+                            &format!("{}.zip", filing.accession),
+                        ),
+                    ));
+                }
+                if indexed > 1000 {
                     return Err(Error::Limit(
                         "over 1,000 indexed filings, split the watchlist".into(),
                     ));
@@ -127,7 +167,51 @@ pub fn capture_watchlist_filings(
             }
         }
     }
-    capture_sec_documents(snapshot, policy, stage, requests.into_iter())
+    capture_sec_documents(snapshot, policy, stage, requests.into_iter())?;
+    // Old annuals put the XBRL instance in an exhibit. For current reports
+    // get a second EDGAR representation only for count discrepancies.
+    let mut needed = Vec::new();
+    for (source, request) in annuals {
+        let Some(p) = snapshot.payloads.iter().find(|p| {
+            p.dataset == Dataset::SecFilingDetail
+                && p.source == source
+                && p.subject == request.subject
+        }) else {
+            continue;
+        };
+        let bytes = if stage.contains(&p.hash)? {
+            stage.read_payload(&p.hash)?
+        } else {
+            crate::store::read_archived_payload(stage.archive_root(), &p.hash)?
+        };
+        if serde_json::from_slice::<serde_json::Value>(&bytes)
+            .ok()
+            .is_some_and(|v| crate::dossier::ixbrl::instance_name(&v).is_some())
+        {
+            needed.push(request);
+        }
+    }
+    for (source, request) in bundles {
+        let Some(p) = snapshot.payloads.iter().find(|p| {
+            p.dataset == Dataset::CurrentReport
+                && p.source == source
+                && p.subject == request.subject
+        }) else {
+            continue;
+        };
+        let bytes = if stage.contains(&p.hash)? {
+            stage.read_payload(&p.hash)?
+        } else {
+            crate::store::read_archived_payload(stage.archive_root(), &p.hash)?
+        };
+        if crate::dossier::filing::count_disagrees(&bytes) {
+            needed.push(request);
+        }
+    }
+    if needed.is_empty() {
+        return Ok(());
+    }
+    capture_sec_documents(snapshot, policy, stage, needed.into_iter())
 }
 
 /// Capture selected original annual filings and the latest known amendment per period.
@@ -237,6 +321,9 @@ fn capture_sec_documents(
                     payload.dataset,
                     Dataset::QuarterlyReport
                         | Dataset::CurrentReport
+                        | Dataset::SecFilingDetail
+                        | Dataset::SecFilingDirectory
+                        | Dataset::SecFilingBundle
                         | Dataset::AnnualReport
                         | Dataset::AnnualReportAmendment
                         | Dataset::Proxy

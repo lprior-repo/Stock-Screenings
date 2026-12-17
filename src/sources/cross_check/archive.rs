@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{PublicReport, statements};
+mod bridge;
 use crate::{
     dossier::{
         ixbrl::parse_ixbrl,
@@ -50,7 +51,11 @@ impl<'a> ArchiveIndex<'a> {
         let relevant = |d: &Dataset| {
             matches!(
                 d,
-                Dataset::AnnualReport | Dataset::AnnualReportAmendment | Dataset::SecCompanyFacts
+                Dataset::AnnualReport
+                    | Dataset::AnnualReportAmendment
+                    | Dataset::SecCompanyFacts
+                    | Dataset::SecFilingDetail
+                    | Dataset::SecFilingBundle
             )
         };
         let successes = snapshot
@@ -123,6 +128,84 @@ fn annual_document<'a>(
     candidates.all(|other| other.hash == p.hash).then_some(p)
 }
 
+fn legacy_instance(
+    store: &Store,
+    docs: &[&PayloadRef],
+    issuer: &Issuer,
+    year: &SecAnnualRecord,
+) -> Result<Option<(Value, Result<IxbrlDocument>)>> {
+    use crate::dossier::ixbrl;
+    let Some(cik) = issuer.cik.as_deref() else {
+        return Ok(None);
+    };
+    let acc = &year.accession;
+    let Some(f) = issuer.filings.iter().find(|f| {
+        f.accession == *acc
+            && f.report_date.as_deref() == Some(year.period_end.as_str())
+            && f.form == year.form
+            && f.filing_date == year.filing_date
+    }) else {
+        return Ok(None);
+    };
+    let base = format!(
+        "sec/Archives/edgar/data/{}/{}/{acc}",
+        cik.trim_start_matches('0'),
+        acc.replace('-', "")
+    );
+    let receipt = |dataset, suffix: &str| {
+        let source = format!("{base}{suffix}");
+        let mut matches = docs.iter().copied().filter(|p| {
+            p.dataset == dataset && p.source == source && p.subject.as_ref() == Some(&issuer.id)
+        });
+        let first = matches.next()?;
+        matches.all(|p| p.hash == first.hash).then_some(first)
+    };
+    let (Some(detail), Some(package)) = (
+        receipt(Dataset::SecFilingDetail, "-index.json"),
+        receipt(Dataset::SecFilingBundle, ".zip"),
+    ) else {
+        return Ok(None);
+    };
+    let Ok(data) = serde_json::from_slice::<Value>(&store.payload_bytes(&detail.hash)?) else {
+        return Ok(None);
+    };
+    let Some(name) = ixbrl::instance_name(&data) else {
+        return Ok(None);
+    };
+    let result = ixbrl::instance::from_bundle(&store.payload_bytes(&package.hash)?, &data, f, cik);
+    Ok(Some((
+        json!({"detail":detail,"package":package,"filename":name}),
+        result,
+    )))
+}
+
+fn additive_debt(tags: &[String]) -> bool {
+    let mut names: Vec<_> = tags.iter().map(String::as_str).collect();
+    names.sort_unstable();
+    matches!(
+        names.as_slice(),
+        ["LongTermDebtCurrent", "LongTermDebtNoncurrent"]
+            | [
+                "CommercialPaper",
+                "LongTermDebtCurrent",
+                "LongTermDebtNoncurrent"
+            ]
+            | [
+                "LongTermDebtCurrent",
+                "LongTermDebtNoncurrent",
+                "ShortTermBorrowings"
+            ]
+            | [
+                "CommercialPaper",
+                "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"
+            ]
+            | [
+                "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+                "ShortTermBorrowings"
+            ]
+    )
+}
+
 fn inline(
     doc: &IxbrlDocument,
     cik: &str,
@@ -141,17 +224,13 @@ fn inline(
         return None;
     }
     let tags = &fact.concepts;
-    if field == "totalDebt" {
-        // Compare the exact three-component formula only. A single reported
-        // total or a financing-note bridge has a different scope.
-        if tags.len() != 3
-            || ![
-                "LongTermDebtCurrent",
-                "LongTermDebtNoncurrent",
-                "ShortTermBorrowings",
-            ]
-            .iter()
-            .all(|tag| tags.iter().any(|v| v == tag))
+    let physical_and_intangible = field == "capitalExpenditure"
+        && fact.start_date.is_some()
+        && matches!(tags.as_slice(), [a,b] if a=="PaymentsToAcquireIntangibleAssets" && b=="PaymentsToAcquirePropertyPlantAndEquipment");
+    if field == "totalDebt" || physical_and_intangible {
+        // Reproduce only known additive mappings, never a total plus its components.
+        if (!physical_and_intangible && (!additive_debt(tags) || fact.start_date.is_some()))
+            || fact.unit != "USD"
         {
             return None;
         }
@@ -187,7 +266,27 @@ fn inline_concept(
         "shares" => "xbrli:shares",
         _ => return None,
     };
-    let mut found: Option<(Decimal, String)> = None;
+    let (amount, context) = consolidated(doc, cik, end, fact.start_date.as_deref(), tag, unit)?;
+    let n = if field == "capitalExpenditure" {
+        Decimal::ZERO.checked_sub(amount)?
+    } else {
+        amount
+    };
+    Some((n, context))
+}
+
+fn consolidated(
+    doc: &IxbrlDocument,
+    cik: &str,
+    end: &str,
+    start: Option<&str>,
+    tag: &str,
+    unit: &str,
+) -> Option<(Decimal, String)> {
+    if doc.truncated || cik.trim_start_matches('0').is_empty() {
+        return None;
+    }
+    let mut found = Vec::new();
     for item in &doc.facts {
         if item.kind != FactKind::NonFraction || item.concept.strip_prefix("us-gaap:") != Some(tag)
         {
@@ -206,7 +305,7 @@ fn inline_concept(
         {
             continue;
         }
-        match (&ctx.period, &fact.start_date) {
+        match (&ctx.period, start) {
             (XbrlPeriod::Instant { date }, None) if date == end => {}
             (XbrlPeriod::Duration { start, end: date }, Some(from))
                 if date == end && start == from => {}
@@ -215,18 +314,50 @@ fn inline_concept(
         if doc.units.get(item.unit_ref.as_ref()?)?.as_str() != unit {
             continue;
         }
-        let amount = item.amount?;
-        let n = if field == "capitalExpenditure" {
-            Decimal::ZERO.checked_sub(amount)?
-        } else {
-            amount
+        let n = item.amount?;
+        found.push((n, ctx.id.as_str(), item.decimals.as_deref()));
+    }
+    precise_amount(&found)
+}
+
+// Compare duplicates within a single filing and context scope only. Do not
+// apply any tolerance to comparisons between the provider and the SEC.
+fn precise_amount(values: &[(Decimal, &str, Option<&str>)]) -> Option<(Decimal, String)> {
+    let &(first, context, _) = values.first()?;
+    if values.iter().all(|(n, _, _)| *n == first) {
+        return Some((first, context.into()));
+    }
+    let mut levels = BTreeMap::new();
+    for &(amount, id, declared) in values {
+        let precision = match declared?.trim() {
+            "INF" => i32::MAX,
+            text => text
+                .parse::<i32>()
+                .ok()
+                .filter(|v| (-18..=18).contains(v))?,
         };
-        if found.as_ref().is_some_and(|(prior, _)| *prior != n) {
+        if let Some((prior, _)) = levels.insert(precision, (amount, id))
+            && prior != amount
+        {
             return None;
         }
-        found = Some((n, ctx.id.clone()));
     }
-    found
+    let (_, &(best, id)) = levels.last_key_value()?;
+    for (precision, (amount, _)) in levels {
+        if precision == i32::MAX {
+            continue;
+        }
+        let unit = if precision >= 0 {
+            Decimal::new(1, u32::try_from(precision).ok()?)
+        } else {
+            Decimal::from(10_u64.checked_pow(precision.unsigned_abs())?)
+        };
+        let distance = amount.checked_sub(best)?.abs();
+        if !amount.checked_rem(unit)?.is_zero() || distance.checked_mul(Decimal::TWO)? >= unit {
+            return None;
+        }
+    }
+    Some((best, id.to_owned()))
 }
 
 fn mapped_years(
@@ -312,9 +443,34 @@ fn financials(
             .map(|r| store.payload_bytes(&r.hash))
             .transpose()?
             .map(|body| parse_ixbrl(&body));
-        let doc = document.as_ref().and_then(|d| d.as_ref().ok());
+        let legacy = if reference.is_some()
+            && document
+                .as_ref()
+                .is_some_and(|d| d.as_ref().is_ok_and(|v| v.facts.is_empty() && !v.truncated))
+            && let Some(year) = sec
+        {
+            legacy_instance(store, docs, issuer, year)?
+        } else {
+            None
+        };
+        let chosen = legacy.as_ref().map(|(_, d)| d).or(document.as_ref());
+        let doc = chosen.and_then(|d| d.as_ref().ok());
         let sec_field = |name: &str| sec.filter(|y| y.currency == "USD")?.fields.get(name);
+        // Immutable old snapshots can still carry a single short-term
+        // component as debt. Preserve the raw evidence, exclude it from ratios.
+        let partial_debt = sec_field("totalDebt").is_some_and(|f| {
+            matches!(f.concepts.as_slice(), [tag] if matches!(tag.as_str(),
+                "CommercialPaper"|"ShortTermBorrowings"|"DebtCurrent"|"LongTermDebtCurrent"|"LongTermDebtNoncurrent"|"LongTermDebtAndCapitalLeaseObligationsCurrent"|"LongTermDebtAndCapitalLeaseObligations"))
+        });
+        if partial_debt {
+            blockers.insert(format!(
+                "{end} partial debt disclosure cannot establish total debt"
+            ));
+        }
         let sec_amount = |name: &str| {
+            if name == "totalDebt" && partial_debt {
+                return None;
+            }
             sec_field(name)
                 .filter(|f| {
                     f.state == SecFactState::Value
@@ -369,9 +525,18 @@ fn financials(
             if status != "matched" {
                 blockers.insert(format!("{end} {status} annual fields"));
             }
-            fields.insert(field,json!({"status":status,"snapshot":amount,"sec":sec_amount(field),
-                "provider":provider,"provider_vs_sec":provider_check,"inline":inline_value,"unit":fact.map(|f|&f.unit),"concepts":fact.map(|f|&f.concepts),
-                "locations":fact.map(|f|&f.locations),"reason":fact.and_then(|f|f.reason.as_ref())}));
+            let bridge = if provider_check == Some("conflict")
+                && inline_value.as_ref().map(|v| v.0) == sec_amount(field)
+            {
+                doc.zip(fact).zip(feed).and_then(|((doc, f), row)| {
+                    bridge::explain(doc, issuer.cik.as_deref()?, end, field, f, row)
+                })
+            } else {
+                None
+            };
+            fields.insert(field,json!({"bridge":bridge,"status":status,"snapshot":amount,"sec":sec_amount(field),
+                "provider":provider,"provider_vs_sec":provider_check,"inline":inline_value.as_ref().filter(|_|legacy.is_none()),"standalone":inline_value.as_ref().filter(|_|legacy.is_some()),"unit":fact.map(|f|&f.unit),"concepts":fact.map(|f|&f.concepts),
+                "locations":fact.map(|f|&f.locations),"reason":if field=="totalDebt" && partial_debt {Some("partial debt disclosure cannot establish total debt")}else{fact.and_then(|f|f.reason.as_deref())}}));
         }
         let arithmetic =
             feed.map(|row| statements::feed_checks(|key| row.fields.get(key)?.amount()));
@@ -384,9 +549,13 @@ fn financials(
         }
         let ratios = statements::ratios(primary);
         let mut comparison = BTreeMap::new();
+        let mut display_scopes = Vec::new();
         if let Some(annual) =
             public.and_then(|p| p.nasdaq_annuals.iter().find(|a| a.period_end == end))
         {
+            if let (Some(doc), Some(cik), Some(year)) = (doc, issuer.cik.as_deref(), sec) {
+                display_scopes = bridge::display_scopes(doc, cik, year, annual);
+            }
             for (key, value) in &ratios {
                 let status =
                     statements::equality(*value, annual.ratios.get(key).copied().flatten());
@@ -398,8 +567,9 @@ fn financials(
         }
         results.push(json!({"period_end":end,"accession":sec.map(|y|&y.accession),
             "companyfacts_sha256":sec.map(|y|&y.payload_hash),"filing":reference,
-            "filing_parse_error":document.as_ref().and_then(|d|d.as_ref().err()).map(ToString::to_string),
-            "fields":fields,"provider_arithmetic":arithmetic,"ratios":ratios,"nasdaq_ratio_checks":comparison}));
+            "standalone_source":legacy.as_ref().map(|(source,_)|source),
+            "filing_parse_error":chosen.and_then(|d|d.as_ref().err()).map(ToString::to_string),
+            "fields":fields,"provider_arithmetic":arithmetic,"ratios":ratios,"nasdaq_ratio_checks":comparison,"nasdaq_scope_checks":display_scopes}));
     }
     Ok(results)
 }
@@ -597,6 +767,44 @@ pub fn archived_checks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn declared_rounding_is_order_independent_and_rejects_ties() {
+        let fine = (Decimal::from(6693000000_i64), "fine", Some("-6"));
+        let coarse = (Decimal::from(6700000000_i64), "coarse", Some("-8"));
+        for values in [[fine, coarse], [coarse, fine]] {
+            assert_eq!(precise_amount(&values), Some((fine.0, "fine".into())));
+        }
+        for bad in [
+            (coarse.0, "same", Some("-6")),
+            (coarse.0, "missing", None),
+            (coarse.0, "excess", Some("-9999")),
+            (Decimal::from(6650000000_i64), "tie", Some("-6")),
+            (Decimal::from(6693100000_i64), "off grid", Some("-6")),
+        ] {
+            assert!(precise_amount(&[fine, coarse, bad]).is_none());
+        }
+        assert!(
+            precise_amount(&[(Decimal::from(6650000000_i64), "tie", Some("-6")), coarse]).is_none()
+        );
+    }
+
+    #[test]
+    fn debt_never_combines_overlapping_aggregates() {
+        let mut tags = vec![
+            "LongTermDebtCurrent".into(),
+            "LongTermDebtNoncurrent".into(),
+        ];
+        assert!(additive_debt(&tags));
+        tags.push("CommercialPaper".into());
+        assert!(additive_debt(&tags));
+        tags.push("ShortTermBorrowings".into());
+        assert!(!additive_debt(&tags));
+        assert!(!additive_debt(&[
+            "LongTermDebtCurrent".into(),
+            "LongTermDebtCurrent".into()
+        ]));
+    }
 
     #[test]
     fn filing_comparison_requires_exact_context_and_unambiguous_rows() -> Result<()> {

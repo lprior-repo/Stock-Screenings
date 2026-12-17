@@ -2,7 +2,11 @@
 
 **Decision status — incomplete for all four securities.** The sample covers AAPL, JPM, MSFT and O for the December 15, 2026 session. It uses the current [investment framework](FRAMEWORK.txt), question registry and policy. The [original build specification](https://github.com/lprior-repo/Stock-Screenings/blob/6ca0828ef442c7ee5766c84663bfe9d82924217b08511b8ce74ec8604bd14abe/docs/BUILD_SPEC.md#verification) is a historical checklist. The current code also has a revised Filter 4, a free SEC route and explicit networked screening commands. The historical spec’s paid-feed and refresh-only assumptions differ from those workflows.
 
-## What the live run established
+## Follow-up review
+
+The [case-by-case review](case-resolution.md) covers all 42 flagged filings and 19 financial discrepancies. It includes the expanded comparisons using standalone XBRL and accession details. The original run below provides the baseline.
+
+## Original watchlist run
 
 The initial watchlist captured 4 annual filings and 44 current reports. The extended capture added 44 original annual filings, one annual amendment and 28 current reports. All 121 indexed documents in scope parsed. A flagged document still requires review. The 8-K window starts 365 days before the session and includes both endpoints. Older annual reports may lack inline XBRL.
 
@@ -16,7 +20,7 @@ The initial watchlist captured 4 annual filings and 44 current reports. The exte
 
 A dash means no provider rows were available. Each ticker links to its latest 10-K in this capture. All four latest annual filings passed the structural parser. Some sections incorporate other material by reference. For example, JPM’s Item 8 points to financial statements elsewhere. A recognized heading alone does not establish that every referenced page was captured.
 
-The [42-document review queue](filing-review-queue.md) lists the remaining issues by accession. Nineteen documents lacked enough primary-text evidence to confirm the issuer and report date, 16 had a document-count mismatch, and seven disagreed with the index on Item 9.01. Categories can overlap. Older primary files often need their submission headers or separate XBRL files. Every parsed file hash, original source hash and selected section body hash was rechecked. The original [15-file regression sample](filing-validation.md) retained the same items, lines, facts, issues and alerts.
+The [42-document review queue](filing-review-queue.md) lists the original issues by accession. Nineteen documents lacked enough primary-text evidence to confirm the issuer and report date, 16 had a document-count mismatch, and seven disagreed with the index on Item 9.01. Categories can overlap. Older primary files often need their submission headers or separate XBRL files. Every parsed file hash, original source hash and selected section body hash was rechecked. The original [15-file regression sample](filing-validation.md) retained the same items, lines, facts, issues and alerts.
 
 The annual figures cover 12 fiscal periods per issuer. The additional evidence raised exact matches between SEC Company Facts mappings and inline filing figures from 39 to 293 of 624 field comparisons. Both originate with the issuer. The remaining 331 comparisons were unavailable. A missing component, ambiguous context or unverified debt formula is insufficient for a comparison.
 

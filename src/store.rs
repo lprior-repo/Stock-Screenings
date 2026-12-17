@@ -973,6 +973,38 @@ fn filing_receipt_matches(reference: &PayloadRef, parent: &Snapshot) -> bool {
     let Some(cik) = issuer.cik.as_deref() else {
         return false;
     };
+    if matches!(
+        reference.dataset,
+        Dataset::SecFilingDetail | Dataset::SecFilingDirectory | Dataset::SecFilingBundle
+    ) {
+        let Ok(since) = crate::sources::current_report_since(&parent.as_of) else {
+            return false;
+        };
+        return issuer.filings.iter().any(|f| {
+            if f.filing_date > parent.as_of || !crate::dossier::filing::supported(&f.form) {
+                return false;
+            }
+            let current = f.form.starts_with("8-");
+            if current && f.filing_date < since {
+                return false;
+            }
+            let name = if reference.dataset == Dataset::SecFilingDetail {
+                format!("{}-index.json", f.accession)
+            } else if reference.dataset == Dataset::SecFilingBundle {
+                format!("{}.zip", f.accession)
+            } else if current {
+                "index.json".to_owned()
+            } else {
+                return false;
+            };
+            reference.source
+                == format!(
+                    "sec/Archives/edgar/data/{}/{}/{name}",
+                    cik.trim_start_matches('0'),
+                    f.accession.replace('-', "")
+                )
+        });
+    }
     if reference.dataset == Dataset::CurrentReport {
         let Ok(since) = crate::sources::current_report_since(&parent.as_of) else {
             return false;
@@ -3502,6 +3534,9 @@ fn dataset_label(dataset: &Dataset) -> &'static str {
         Dataset::AnnualReportAmendment => "annual_report_amendment",
         Dataset::QuarterlyReport => "quarterly_report",
         Dataset::CurrentReport => "current_report",
+        Dataset::SecFilingDetail => "sec_filing_detail",
+        Dataset::SecFilingDirectory => "sec_filing_directory",
+        Dataset::SecFilingBundle => "sec_filing_bundle",
         Dataset::Proxy => "proxy",
         Dataset::SecTickerExchangeMap => "sec_ticker_exchange_map",
         Dataset::NasdaqListed => "nasdaq_listed",

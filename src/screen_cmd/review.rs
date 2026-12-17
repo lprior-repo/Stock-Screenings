@@ -77,19 +77,53 @@ struct SnapshotChecks {
 }
 #[derive(Deserialize)]
 struct Year {
+    accession: Option<String>,
     period_end: String,
     fields: BTreeMap<String, Field>,
     provider_arithmetic: Option<BTreeMap<String, Outcome>>,
     nasdaq_ratio_checks: BTreeMap<String, Outcome>,
+    #[serde(default)]
+    nasdaq_scope_checks: Vec<ScopeCheck>,
     ratios: BTreeMap<String, Option<Decimal>>,
+}
+#[derive(Deserialize, Serialize)]
+struct ScopeCheck {
+    comparison: String,
+    concept: String,
+    amount_usd: Decimal,
+    context: String,
 }
 #[derive(Deserialize)]
 struct Field {
+    bridge: Option<Bridge>,
     status: Outcome,
     provider_vs_sec: Option<Outcome>,
     provider: Option<Decimal>,
     sec: Option<Decimal>,
     inline: Option<(Decimal, String)>,
+    standalone: Option<(Decimal, String)>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Bridge {
+    method: String,
+    provider_minus_sec: Decimal,
+    scope_adjustment: Decimal,
+    residual: Decimal,
+    arithmetic: String,
+    unit: String,
+    filing_components: serde_json::Value,
+    provider_inputs: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct Reconciliation {
+    period_end: String,
+    accession: Option<String>,
+    field: String,
+    provider: Option<Decimal>,
+    sec: Option<Decimal>,
+    bridge: Bridge,
 }
 
 #[derive(Default, Serialize)]
@@ -103,6 +137,8 @@ pub(super) struct Findings {
     provider_arithmetic: Counts,
     nasdaq_ratios: Counts,
     disagreements: Vec<String>,
+    reconciliations: Vec<Reconciliation>,
+    nasdaq_scope_checks: BTreeMap<String, Vec<ScopeCheck>>,
     follow_up: Vec<String>,
 }
 
@@ -172,19 +208,34 @@ pub(super) fn summarize(
     }
     for year in checks.annuals {
         let end = year.period_end;
+        if !year.nasdaq_scope_checks.is_empty() {
+            result
+                .nasdaq_scope_checks
+                .insert(end.clone(), year.nasdaq_scope_checks);
+        }
         for (name, field) in year.fields {
             result.annual_fields.count(&field.status);
             if let Some(outcome) = &field.provider_vs_sec {
                 result.provider_vs_sec.count(outcome);
+                if let (Outcome::Conflict, Some(bridge)) = (outcome, field.bridge) {
+                    result.reconciliations.push(Reconciliation {
+                        period_end: end.clone(),
+                        accession: year.accession.clone(),
+                        field: name.clone(),
+                        provider: field.provider,
+                        sec: field.sec,
+                        bridge,
+                    });
+                }
             }
             if matches!(field.status, Outcome::Conflict)
                 || matches!(field.provider_vs_sec, Some(Outcome::Conflict))
             {
                 result.disagreements.push(format!(
-                    "{end} {name} • provider {}, SEC {}, inline {}",
+                    "{end} {name} • provider {}, SEC {}, filing {}",
                     display(field.provider),
                     display(field.sec),
-                    display(field.inline.map(|v| v.0))
+                    display(field.inline.or(field.standalone).map(|v| v.0))
                 ));
             }
         }
@@ -267,6 +318,36 @@ pub(super) fn render(md: &mut String, reviews: &Reviews) {
             r.provider_arithmetic.display(),
             r.nasdaq_ratios.display()
         ));
+    }
+    if reviews.values().any(|r| !r.reconciliations.is_empty()) {
+        md.push_str("\n### Provider differences with filing evidence (USD)\n\nResidual equals provider minus SEC minus the indicated adjustment. A zero residual explains the arithmetic only. All raw conflicts remain open. See summary.json for filing contexts and component amounts.\n\n| Security | Period | Field | Provider − SEC | Adjustment | Amount | Residual |\n|---|---|---|---:|---|---:|---:|\n");
+        for (ticker, review) in reviews {
+            for row in &review.reconciliations {
+                let b = &row.bridge;
+                md.push_str(&format!(
+                    "| {ticker} | {} | {} | {} | {} | {} | {} |\n",
+                    row.period_end,
+                    row.field,
+                    b.provider_minus_sec,
+                    b.method.replace('_', " "),
+                    b.scope_adjustment,
+                    b.residual
+                ));
+            }
+        }
+    }
+    if reviews.values().any(|r| !r.nasdaq_scope_checks.is_empty()) {
+        md.push_str("\n### Nasdaq scope checks\n\nThe displayed amounts are proportional to these alternative filing inputs. Nasdaq supplies no display scale. These checks leave all original differences open.\n\n");
+        for (ticker, review) in reviews {
+            for (end, checks) in &review.nasdaq_scope_checks {
+                for check in checks {
+                    md.push_str(&format!(
+                        "- {ticker} {end} • {} ({} USD, {}).\n",
+                        check.comparison, check.amount_usd, check.concept
+                    ));
+                }
+            }
+        }
     }
     md.push_str("\n### Selected differences and next steps\n\nPrices retain source precision. Nasdaq’s adjustment basis is unverified. Ratios are fractions. See [summary.json](summary.json) for all selected comparisons and each ticker link for the complete audit.\n");
     for (ticker, r) in reviews {

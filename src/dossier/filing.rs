@@ -104,6 +104,48 @@ fn field<'a>(s: &'a str, tag: &str) -> Option<&'a str> {
         .find_map(|line| line.trim().strip_prefix(tag).map(str::trim))
         .filter(|v| !v.is_empty())
 }
+pub fn matches_detail(
+    data: &serde_json::Value,
+    f: &crate::model::FilingEvidence,
+    cik: &str,
+) -> bool {
+    use serde_json::Value;
+    let Some(period) = f.report_date.as_deref().filter(|v| !v.is_empty()) else {
+        return false;
+    };
+    let matches = |path: &str, want: &str| data.pointer(path).and_then(Value::as_str) == Some(want);
+    let only_filer = data
+        .pointer("/filersInfo/filers")
+        .and_then(Value::as_array)
+        .is_some_and(|v| v.len() == 1);
+    only_filer
+        && data.pointer("/filersInfo/count").and_then(Value::as_u64) == Some(1)
+        && matches("/filersInfo/filers/0/cik", cik)
+        && matches("/filingInfo/accno", &f.accession)
+        && matches("/filingInfo/type", &f.form)
+        && matches("/filingInfo/withdrawn-flag", "N")
+        && matches("/filingInfo/filing-date", &f.filing_date)
+        && matches("/filingInfo/period", period)
+        && data
+            .pointer("/filingDocs/format-files/files/0/seq")
+            .and_then(Value::as_u64)
+            == Some(1)
+        && matches("/filingDocs/format-files/files/0/type", &f.form)
+        && matches("/filingDocs/format-files/files/0/doc", &f.primary_document)
+        && (!f.form.starts_with("8-")
+            || data.pointer("/filingInfo/items").and_then(Value::as_str) == f.items.as_deref())
+}
+
+pub fn count_disagrees(bytes: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(bytes);
+    let Some((header, _)) = text.split_once("<DOCUMENT>") else {
+        return false;
+    };
+    field(header, "PUBLIC DOCUMENT COUNT:")
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|count| count != text.matches("<DOCUMENT>").count())
+}
+
 struct Part<'a> {
     kind: &'a str,
     name: Option<&'a str>,
@@ -208,6 +250,13 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
         .to_ascii_lowercase();
     // A quarterly-style label embedded in the financial statements is
     // not the annual business section, even when the statements are longer.
+    if annual
+        && title
+            .rsplit_once(", on page ")
+            .is_some_and(|(_, page)| page_number(page.trim_end_matches('.')))
+    {
+        return None;
+    }
     if annual && label == "1" && title.starts_with("financial statements") {
         return None;
     }
@@ -250,9 +299,13 @@ fn remove_running_heads(
         let Some(tail) = pattern.captures(line).and_then(|c| c.get(2)) else {
             continue;
         };
-        if tail.as_str().contains(char::is_alphabetic) {
+        let list = tail.as_str().trim().strip_prefix(',').is_some_and(|rest| {
+            rest.split(',')
+                .all(|v| ANNUAL.contains(&v.trim().to_ascii_uppercase().as_str()))
+        });
+        if !list && tail.as_str().contains(char::is_alphabetic) {
             titled.insert(label.clone());
-        } else if tail.as_str().trim().is_empty()
+        } else if (list || tail.as_str().trim().is_empty())
             && let Some(prev) = idx.checked_sub(1)
             && lines.get(prev).is_some_and(|l| {
                 l.len() <= 10
@@ -297,6 +350,7 @@ fn remove_running_heads(
 }
 
 fn page_number(s: &str) -> bool {
+    let s = s.trim_matches([' ', '|']);
     let number = |v: &str| !v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit());
     number(s)
         || s.split_once(['-', '–', '—'])
@@ -377,7 +431,13 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
         // table can be longer than an actual "None." disclosure.
         let toc = annual
             && ((lines.get(*start).is_some_and(|l| l.len() <= 12)
-                && body.iter().take(2).any(|l| page_number(l)))
+                && (body.iter().take(2).any(|l| page_number(l))
+                    || (body.get(2).is_some_and(|l| page_number(l))
+                        && body.iter().take(2).all(|l| l.len() < 140)
+                        && cuts
+                            .iter()
+                            .take(40)
+                            .any(|(idx, labels)| idx > start && labels == codes))))
                 || lines
                     .get(*start)
                     .and_then(|l| l.rsplit_once('|'))
@@ -460,6 +520,35 @@ fn report_date(text: &str) -> Option<String> {
             .ok()
             .map(|day| day.to_string())
     })
+}
+
+pub fn fiscal_cover(lines: &[String]) -> Option<String> {
+    let mut dates = BTreeSet::new();
+    for (i, line) in lines.iter().take(70).enumerate() {
+        if line.len() > 150 {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let Some(date) = lower.strip_prefix("for the fiscal year ended") else {
+            continue;
+        };
+        let candidate = if date.trim().is_empty() {
+            let next = lines.get(i.saturating_add(1))?;
+            if next.eq_ignore_ascii_case("commission file") {
+                lines.get(i.saturating_add(2))?
+            } else {
+                next
+            }
+        } else {
+            date.trim()
+        };
+        if candidate.len() <= 32
+            && let Some(day) = report_date(candidate)
+        {
+            dates.insert(day);
+        }
+    }
+    (dates.len() == 1).then(|| dates.pop_first()).flatten()
 }
 
 fn cover_period(
@@ -670,12 +759,22 @@ pub fn parse(
             }
         }
     };
-    let report_period_end = cover_period(
+    let mut report_period_end = cover_period(
         inline_xbrl.as_ref(),
         submission_header.get("period_end"),
         amendment,
         &mut issues,
     );
+    if annual
+        && inline_xbrl.is_none()
+        && let Some(day) = fiscal_cover(&lines)
+    {
+        if report_period_end.as_ref().is_some_and(|d| d != &day) {
+            issues.insert("fiscal cover disagrees with submission period".into());
+        } else {
+            report_period_end = Some(day);
+        }
+    }
     let mut identities = BTreeSet::new();
     for id in submission_header.get("cik").into_iter().chain(
         cover_facts
@@ -811,6 +910,31 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn legacy_cover_requires_one_valid_date() {
+        let mut lines = vec![
+            "For the fiscal year ended".into(),
+            "Commission File".into(),
+            "December 31, 2018".into(),
+        ];
+        assert_eq!(fiscal_cover(&lines).as_deref(), Some("2018-12-31"));
+        lines.push("For the fiscal year ended June 30, 2019".into());
+        assert_eq!(fiscal_cover(&lines), None);
+        assert_eq!(
+            fiscal_cover(&["For the fiscal year ended February 30, 2020".into()]),
+            None
+        );
+    }
+
+    #[test]
+    fn count_comparison_requires_a_header_not_body_text() {
+        assert!(count_disagrees(b"PUBLIC DOCUMENT COUNT: 2\n<DOCUMENT>body"));
+        assert!(!count_disagrees(
+            b"PUBLIC DOCUMENT COUNT: 1\n<DOCUMENT>body"
+        ));
+        assert!(!count_disagrees(b"<DOCUMENT>\nPUBLIC DOCUMENT COUNT: 2"));
+    }
+
     #[test]
     fn full_submission_keeps_amendment_alerts_exhibit_and_identity() -> Result<()> {
         let raw = br#"ACCESSION NUMBER: 0000000001-25-000001

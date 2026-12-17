@@ -3104,6 +3104,44 @@ mod tests {
     }
 
     #[test]
+    fn one_maturity_or_commercial_paper_cannot_establish_total_debt() {
+        for tag in [
+            "CommercialPaper",
+            "ShortTermBorrowings",
+            "DebtCurrent",
+            "LongTermDebtCurrent",
+            "LongTermDebtNoncurrent",
+        ] {
+            let instant = fact(json!(3), ACCESSION, "10-K", FILED, PERIOD, 2024, None);
+            let revenue = fact(
+                json!(100),
+                ACCESSION,
+                "10-K",
+                FILED,
+                PERIOD,
+                2024,
+                Some(START),
+            );
+            let data = payload(
+                vec![
+                    ("Revenues", "USD", vec![revenue]),
+                    (tag, "USD", vec![instant]),
+                ],
+                json!(CIK),
+            );
+            let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
+            let mapped = map(&data, &filings, "2025-03-02");
+            assert!(
+                mapped
+                    .as_ref()
+                    .and_then(|v| value(v, PERIOD, "totalDebt"))
+                    .is_some_and(|v| v.amount.is_none()),
+                "{tag}"
+            );
+        }
+    }
+
+    #[test]
     fn own_accession_anchors_period_and_fiscal_year_for_noncalendar_year_end() {
         let duration = |amount| {
             fact(

@@ -1,4 +1,5 @@
 //! Bind parsed text to successful, indexed receipts, never to ticker text alone.
+mod corroboration;
 use super::*;
 use screener::{
     dossier::filing,
@@ -81,7 +82,12 @@ pub(super) fn review(
     for p in &s.payloads {
         if matches!(
             p.dataset,
-            Dataset::AnnualReport | Dataset::AnnualReportAmendment | Dataset::CurrentReport
+            Dataset::AnnualReport
+                | Dataset::AnnualReportAmendment
+                | Dataset::CurrentReport
+                | Dataset::SecFilingDetail
+                | Dataset::SecFilingDirectory
+                | Dataset::SecFilingBundle
         ) && let Some(subject) = p.subject.as_ref()
             && successful.contains(&(subject, &p.dataset, &p.source, &p.hash))
         {
@@ -169,8 +175,9 @@ pub(super) fn review(
                 }
                 continue;
             };
+            let bytes = store.payload_bytes(&payload.hash)?;
             let parsed = filing::parse(
-                &store.payload_bytes(&payload.hash)?,
+                &bytes,
                 Some(&f.form),
                 Some(cik),
                 f.items.as_deref().filter(|_| current),
@@ -211,6 +218,24 @@ pub(super) fn review(
                     review.event(&f.accession, &item.item);
                 }
             }
+            let folder = source
+                .rsplit_once('/')
+                .ok_or_else(|| Error::Integrity("SEC path".into()))?
+                .0;
+            let lookup = |dataset: &Dataset, filename: &str| {
+                entries
+                    .get(&(id, dataset, format!("{folder}/{filename}").as_str()))
+                    .copied()
+            };
+            let evidence = corroboration::Evidence {
+                detail: lookup(
+                    &Dataset::SecFilingDetail,
+                    &format!("{}-index.json", f.accession),
+                ),
+                directory: lookup(&Dataset::SecFilingDirectory, "index.json"),
+                bundle: lookup(&Dataset::SecFilingBundle, &format!("{}.zip", f.accession)),
+            };
+            let verification = evidence.check(store, f, cik, &mut report, &bytes, full)?;
             if !report.issues.is_empty() {
                 let counts = if current {
                     &mut review.coverage.current
@@ -228,7 +253,7 @@ pub(super) fn review(
             if written.insert(hash.clone()) {
                 super::super::write_atomic(&dir.join(format!("{hash}.json")), &bytes)?;
             }
-            review.documents.push(json!({"filing":f,"source":payload,"parsed_sha256":hash,
+            review.documents.push(json!({"filing":f,"source":payload,"corroboration":verification,"parsed_sha256":hash,
                 "items":report.items.iter().map(|i|&i.item).collect::<Vec<_>>(),"alerts":report.alerts,"issues":report.issues,
                 "inline_facts":report.inline_xbrl.as_ref().map(|d|d.facts.len()),"attachments":report.attachments.len()}));
         }

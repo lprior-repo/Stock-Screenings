@@ -539,11 +539,16 @@ impl<'a> Scope<'a> {
             }
             value => value,
         };
-        let summed = combine_present(
-            long_debt,
-            short,
-            "long-term debt including current maturities plus explicitly reported short-term borrowings",
-        );
+        // A short-term disclosure alone is never a total debt balance.
+        // In particular, commercial paper can be a subset of a revolver line.
+        let summed = match (long_debt, short) {
+            (Err(FieldFailure::Missing), Ok(_)) => Err(FieldFailure::Missing),
+            (long, short) => combine_present(
+                long,
+                short,
+                "long-term debt including current maturities plus explicitly reported short-term borrowings",
+            ),
+        };
         let result = match (direct, summed) {
             (Ok(total), Ok(parts)) if total.amount == parts.amount => Ok(evidence(
                 total,
@@ -567,9 +572,10 @@ impl<'a> Scope<'a> {
     fn debt_parts(&self, current: &str, noncurrent: &str) -> Amount {
         let current = self.currency_tags(&[current], PeriodKind::Instant);
         let noncurrent = self.currency_tags(&[noncurrent], PeriodKind::Instant);
-        combine_present(
+        combine(
             current,
             noncurrent,
+            false,
             "sum listed concepts once each; same accession, currency, report date, and period",
         )
     }

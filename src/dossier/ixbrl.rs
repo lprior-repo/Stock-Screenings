@@ -7,6 +7,7 @@
 //! the nearest open element with its name; stray end tags are ignored. Truncated or
 //! otherwise broken XML is an error.
 
+pub mod instance;
 use quick_xml::Decoder;
 use quick_xml::Reader;
 use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
@@ -16,6 +17,19 @@ use super::types::{
     FactKind, IxbrlDocument, IxbrlFact, MAX_FACT_TEXT_CHARS, XbrlContext, XbrlDimension, XbrlPeriod,
 };
 use crate::error::{Error, Result};
+
+/// Only an unambiguous, indexed standalone financial instance is eligible.
+pub fn instance_name(detail: &serde_json::Value) -> Option<&str> {
+    let mut candidates = detail
+        .pointer("/filingDocs/data-files/files")?
+        .as_array()?
+        .iter()
+        .filter_map(|row| row.get("file"))
+        .filter(|file| file.get("type").and_then(serde_json::Value::as_str) == Some("EX-101.INS"));
+    let name = candidates.next()?.get("doc")?.as_str()?;
+    (candidates.next().is_none() && name.ends_with(".xml") && !name.contains(['/', '\\']))
+        .then_some(name)
+}
 
 /// Resource bounds for one parse. Hitting any bound stops parsing and sets `truncated`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -203,6 +217,7 @@ struct Parser {
     ctx: Option<CtxBuild>,
     unit: Option<UnitBuild>,
     unit_side: Side,
+    default_instance_ns: bool,
     saw_root: bool,
     stopped: bool,
 }
@@ -243,6 +258,7 @@ impl Parser {
             ctx: None,
             unit: None,
             unit_side: Side::Numerator,
+            default_instance_ns: false,
             saw_root: false,
             stopped: false,
         }
@@ -342,7 +358,14 @@ impl Parser {
         let name = e.name();
         let plain = |kind: Kind| Ok(Some((kind, None)));
         let texted = |kind: Kind| Ok(Some((kind, Some(Collector::default()))));
-        match name.as_ref() {
+        let qualified;
+        let tag = if self.default_instance_ns && !name.as_ref().contains(&b':') {
+            qualified = [b"xbrli:".as_slice(), name.as_ref()].concat();
+            qualified.as_slice()
+        } else {
+            name.as_ref()
+        };
+        match tag {
             b"xbrli:context" => {
                 if self.doc.contexts.len() >= self.limits.max_contexts {
                     return Ok(None);
@@ -535,7 +558,11 @@ impl Parser {
                 }
             }
             Leaf::Measure => {
-                let measure = value.trim().to_owned();
+                let measure = if self.default_instance_ns && value.trim() == "shares" {
+                    "xbrli:shares".to_string()
+                } else {
+                    value.trim().to_owned()
+                };
                 if let Some(unit) = self.unit.as_mut() {
                     if measure.is_empty() {
                         return;
