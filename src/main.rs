@@ -2604,55 +2604,7 @@ fn emit(value: &str) -> Result<()> {
 }
 
 fn current_eastern_date() -> Result<String> {
-    eastern_date_for(time::OffsetDateTime::now_utc())
-}
-
-fn eastern_date_for(now_utc: time::OffsetDateTime) -> Result<String> {
-    let year = now_utc.year();
-    let dst_start_date = nth_sunday_of_month(year, time::Month::March, 2)?;
-    let dst_end_date = nth_sunday_of_month(year, time::Month::November, 1)?;
-    let dst_start_time =
-        time::Time::from_hms(7, 0, 0).map_err(|error| Error::Invalid(error.to_string()))?;
-    let dst_end_time =
-        time::Time::from_hms(6, 0, 0).map_err(|error| Error::Invalid(error.to_string()))?;
-    let dst_start_utc = time::PrimitiveDateTime::new(dst_start_date, dst_start_time).assume_utc();
-    let dst_end_utc = time::PrimitiveDateTime::new(dst_end_date, dst_end_time).assume_utc();
-    let offset_hours: i8 = if now_utc >= dst_start_utc && now_utc < dst_end_utc {
-        -4
-    } else {
-        -5
-    };
-    let offset = time::UtcOffset::from_hms(offset_hours, 0, 0)
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-    let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-    now_utc
-        .to_offset(offset)
-        .date()
-        .format(&format)
-        .map_err(|error| Error::Invalid(error.to_string()))
-}
-
-fn nth_sunday_of_month(year: i32, month: time::Month, nth: u8) -> Result<time::Date> {
-    let first = time::Date::from_calendar_date(year, month, 1)
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-    let days_to_sunday: u8 = match first.weekday() {
-        time::Weekday::Sunday => 0,
-        time::Weekday::Monday => 6,
-        time::Weekday::Tuesday => 5,
-        time::Weekday::Wednesday => 4,
-        time::Weekday::Thursday => 3,
-        time::Weekday::Friday => 2,
-        time::Weekday::Saturday => 1,
-    };
-    let base: u8 = match nth {
-        1 => 1,
-        2 => 8,
-        _ => return Err(Error::Invalid("unsupported Sunday ordinal".into())),
-    };
-    let day = base.saturating_add(days_to_sunday);
-    time::Date::from_calendar_date(year, month, day)
-        .map_err(|error| Error::Invalid(error.to_string()))
+    screener::calendar::eastern_date_for(time::OffsetDateTime::now_utc())
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {

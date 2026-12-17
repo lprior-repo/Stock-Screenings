@@ -67,6 +67,7 @@ pub(super) fn acquire_monthly_history(
     collector: &mut Collector,
     tickers: &[String],
     as_of: &str,
+    price_end: &str,
     max_attempts: u32,
 ) -> Result<BTreeMap<String, PriceHistory>> {
     validate_date(as_of)?;
@@ -82,8 +83,7 @@ pub(super) fn acquire_monthly_history(
         .collect();
     let mut raw = BTreeMap::<String, SeriesWork>::new();
     let mut adjusted = BTreeMap::<String, SeriesWork>::new();
-    let price_end = crate::calendar::last_session_before(as_of)?;
-    let [current_window, prior_window] = endpoint_windows(&price_end)?;
+    let [current_window, prior_window] = endpoint_windows(price_end)?;
     let jobs = tickers.chunks(SYMBOLS_PER_QUERY).flat_map(|chunk| {
         [
             (PriceWindow::Monthly(Adjustment::Raw), chunk),
@@ -108,7 +108,7 @@ pub(super) fn acquire_monthly_history(
                 collector,
                 chunk,
                 as_of,
-                &price_end,
+                price_end,
                 &window,
                 &mut target,
             )?;

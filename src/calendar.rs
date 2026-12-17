@@ -30,6 +30,78 @@ pub fn last_session_before(date: &str) -> Result<String> {
         .ok_or_else(|| Error::Invalid("no earlier exchange session".into()))
 }
 
+/// US Eastern civil date using the post-2007 transition rules.
+pub fn eastern_date_for(instant: time::OffsetDateTime) -> Result<String> {
+    let now_utc = instant.to_offset(time::UtcOffset::UTC);
+    let year = now_utc.year();
+    let dst_start_date = nth_sunday_of_month(year, time::Month::March, 2)?;
+    let dst_end_date = nth_sunday_of_month(year, time::Month::November, 1)?;
+    let dst_start_time =
+        time::Time::from_hms(7, 0, 0).map_err(|error| Error::Invalid(error.to_string()))?;
+    let dst_end_time =
+        time::Time::from_hms(6, 0, 0).map_err(|error| Error::Invalid(error.to_string()))?;
+    let dst_start_utc = time::PrimitiveDateTime::new(dst_start_date, dst_start_time).assume_utc();
+    let dst_end_utc = time::PrimitiveDateTime::new(dst_end_date, dst_end_time).assume_utc();
+    let offset_hours: i8 = if now_utc >= dst_start_utc && now_utc < dst_end_utc {
+        -4
+    } else {
+        -5
+    };
+    let offset = time::UtcOffset::from_hms(offset_hours, 0, 0)
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    now_utc
+        .to_offset(offset)
+        .date()
+        .format(&format)
+        .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+fn nth_sunday_of_month(year: i32, month: time::Month, nth: u8) -> Result<time::Date> {
+    let first = time::Date::from_calendar_date(year, month, 1)
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    let days_to_sunday: u8 = match first.weekday() {
+        time::Weekday::Sunday => 0,
+        time::Weekday::Monday => 6,
+        time::Weekday::Tuesday => 5,
+        time::Weekday::Wednesday => 4,
+        time::Weekday::Thursday => 3,
+        time::Weekday::Friday => 2,
+        time::Weekday::Saturday => 1,
+    };
+    let base: u8 = match nth {
+        1 => 1,
+        2 => 8,
+        _ => return Err(Error::Invalid("unsupported Sunday ordinal".into())),
+    };
+    let day = base.saturating_add(days_to_sunday);
+    time::Date::from_calendar_date(year, month, day)
+        .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// A historical as-of date is inclusive. Exclude the capture day and later
+/// dates so a same-day refresh cannot select an unfinished daily bar.
+pub(crate) fn historical_price_end(as_of: &str, captured_at: &str) -> Result<String> {
+    validate_date(as_of)?;
+    if !("1990-01-02"..="2035-12-31").contains(&as_of) {
+        return Err(Error::Invalid(
+            "date outside exchange calendar range".into(),
+        ));
+    }
+    let captured =
+        time::OffsetDateTime::parse(captured_at, &time::format_description::well_known::Rfc3339)
+            .map_err(|_| Error::Invalid("invalid market capture timestamp".into()))?;
+    let today = eastern_date_for(captured)?;
+    let days = sessions();
+    let index = days.partition_point(|day| *day <= as_of && *day < today.as_str());
+    index
+        .checked_sub(1)
+        .and_then(|position| days.get(position))
+        .map(|day| (*day).to_owned())
+        .ok_or_else(|| Error::Invalid("no completed exchange session".into()))
+}
+
 /// Count market sessions strictly after the closing price through the run date.
 pub fn price_age(price_date: &str, as_of: &str) -> Result<u32> {
     validate_date(price_date)?;
@@ -51,6 +123,42 @@ pub fn price_age(price_date: &str, as_of: &str) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_prices_include_the_selected_session_once() -> Result<()> {
+        let capture = "2026-12-17T13:00:00Z";
+        assert_eq!(historical_price_end("2026-12-16", capture)?, "2026-12-16");
+        assert_eq!(historical_price_end("2026-12-17", capture)?, "2026-12-16");
+        assert_eq!(historical_price_end("2026-12-18", capture)?, "2026-12-16");
+        assert_eq!(historical_price_end("2026-12-13", capture)?, "2026-12-11");
+        assert_eq!(
+            historical_price_end("2026-12-25", "2026-12-28T12:00:00Z")?,
+            "2026-12-24"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn market_cutoff_uses_eastern_midnight_in_both_seasons() -> Result<()> {
+        assert_eq!(
+            historical_price_end("2026-12-16", "2026-12-17T04:59:59Z")?,
+            "2026-12-15"
+        );
+        assert_eq!(
+            historical_price_end("2026-12-16", "2026-12-17T05:00:00Z")?,
+            "2026-12-16"
+        );
+        assert_eq!(
+            historical_price_end("2026-06-10", "2026-06-11T03:59:59Z")?,
+            "2026-06-09"
+        );
+        assert_eq!(
+            historical_price_end("2026-06-10", "2026-06-11T04:00:00Z")?,
+            "2026-06-10"
+        );
+        assert!(historical_price_end("2026-06-10", "bad").is_err());
+        Ok(())
+    }
 
     #[test]
     fn last_session_skips_weekends_and_holidays() -> Result<()> {

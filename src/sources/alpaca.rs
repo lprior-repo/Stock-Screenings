@@ -220,6 +220,7 @@ pub(super) fn acquire_free_market_data(
     collector: &mut Collector,
     tickers: &[String],
     price_start: &str,
+    price_end: &str,
     split_start: &str,
     as_of: &str,
 ) -> Result<BTreeMap<String, ParsedMarketData>> {
@@ -246,10 +247,9 @@ pub(super) fn acquire_free_market_data(
     let tickers = unique.into_iter().collect::<Vec<_>>();
     let mut prices = BTreeMap::<String, (Observation, Option<String>)>::new();
     let mut split_results = BTreeMap::<String, Vec<Split>>::new();
-    let price_end = crate::calendar::last_session_before(as_of)?;
 
     for symbols in tickers.chunks(MAX_SYMBOLS_PER_BAR_QUERY) {
-        let query = BarQuery::new(symbols.to_vec(), price_start, &price_end, as_of, 10_000)?;
+        let query = BarQuery::new(symbols.to_vec(), price_start, price_end, as_of, 10_000)?;
         let mut candidates = symbols
             .iter()
             .map(|ticker| (ticker.clone(), CloseCandidates::default()))
@@ -1424,6 +1424,7 @@ mod tests {
             &mut collector,
             &["ABC".into(), "XYZ".into()],
             "2026-11-01",
+            "2026-12-04",
             "2014-01-01",
             "2026-12-05",
         )?;

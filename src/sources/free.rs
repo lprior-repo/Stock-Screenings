@@ -206,6 +206,7 @@ pub(super) fn acquire_market_data(
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
         .collect();
+    let price_end = crate::calendar::historical_price_end(&options.as_of, &options.captured_at)?;
     let price_start = offset_date(&options.as_of, 30)?;
     let split_years = u32::try_from(policy.data.target_annual_years)
         .map_err(|_| Error::Limit("split-history range".into()))?
@@ -227,6 +228,7 @@ pub(super) fn acquire_market_data(
                 collector,
                 symbols,
                 &price_start,
+                &price_end,
                 &split_start,
                 &options.as_of,
             )
@@ -302,6 +304,7 @@ pub(super) fn acquire_market_data(
         collector,
         &tickers,
         &options.as_of,
+        &price_end,
         policy.data.max_attempts,
     )?;
     for work in securities {
@@ -422,6 +425,69 @@ mod tests {
                 .iter()
                 .any(|gap| gap.code == "membership_provisional")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn historical_close_and_trend_use_the_same_completed_session() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let fixture = temp.path().join("fixture");
+        fs::create_dir_all(&fixture)?;
+        let bars = json!({"bars":{"AAPL":[
+            {"t":"2026-12-15T05:00:00Z","c":11},
+            {"t":"2026-12-16T05:00:00Z","c":12},
+            {"t":"2026-12-17T05:00:00Z","c":13}
+        ]},"next_page_token":null});
+        fs::write(fixture.join("bars.json"), serde_json::to_vec(&bars)?)?;
+        let entry = |subject: Option<&str>| {
+            json!({
+                "source":"alpaca","dataset":"prices","subject":subject,
+                "path":"bars.json","endpoint":"v2/stocks/bars","status":200,
+                "retrieved_at":"2026-12-17T15:00:00Z"
+            })
+        };
+        let manifest = json!({"synthetic":true,"description":"synthetic daily bar cutoff",
+            "payloads":[entry(None),entry(Some("daily_endpoint:split:2026-12-16:AAPL"))]});
+        fs::write(
+            fixture.join("manifest.json"),
+            serde_json::to_vec(&manifest)?,
+        )?;
+        let roster = temp.path().join("one.csv");
+        fs::write(&roster, b"ticker,name,as_of\nAAPL,Example,2026-12-16\n")?;
+        let (policy, bytes) =
+            policy::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("policy.toml"))?;
+        let options = RefreshOptions {
+            as_of: "2026-12-16".into(),
+            captured_at: "2026-12-17T15:00:00Z".into(),
+            fixture: Some(fixture.clone()),
+            etf_holdings: Some(roster),
+            sec_text: super::super::SecTextMode::IndexOnly,
+        };
+        let store = Store::open(&temp.path().join("store"))?;
+        let mut stage = store.begin_stage()?;
+        let snapshot = refresh_free_with_provider(
+            &options,
+            &policy,
+            &crate::model::sha256(&bytes),
+            &mut stage,
+            Provider::fixture(&fixture)?,
+        )?;
+        let security = snapshot
+            .securities
+            .first()
+            .ok_or_else(|| Error::Integrity("fixture security".into()))?;
+        assert_eq!(security.price_date.as_deref(), Some("2026-12-16"));
+        assert_eq!(
+            security.price.amount(),
+            Some(rust_decimal::Decimal::from(12))
+        );
+        let anchor = security
+            .price_history
+            .as_ref()
+            .and_then(|h| h.daily_endpoints.last())
+            .ok_or_else(|| Error::Integrity("fixture trend anchor".into()))?;
+        assert_eq!(anchor.date, "2026-12-16");
+        assert_eq!(Some(anchor.split_adjusted_close), security.price.amount());
         Ok(())
     }
 
