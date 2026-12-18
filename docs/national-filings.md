@@ -35,7 +35,24 @@ target/release/us-archive fetch data/edgar/year.db data/edgar/objects --retry --
 target/release/us-archive verify data/edgar/year.db data/edgar/objects
 ```
 
-Use one worker with one object directory per database. The fetch and reparse commands take an exclusive file lock. Verification takes a shared lock. Use a consistent SQLite backup for a progress check while a worker is active. Each call takes the newest pending rows matching the selectors and saves progress per job. Repeat the bounded command to continue. Retry selects failures and reuses a saved raw object when present. The shared SEC transport paces requests and applies rate-limit cooldowns. Check disk space before increasing the batch. The default limit is 25 and the maximum is 10,000 per invocation. An empty selection does no work.
+Use one fetch process and one object directory per database. Fetch and reparse hold an exclusive file lock. Verification takes a shared lock. Each call selects the newest pending rows and saves progress after each job. Repeat the command to resume. The default limit is 25 and the maximum is 10,000. An empty selection does no work.
+
+### Resume an annual filing sweep
+
+```sh
+db=data/edgar/year.db
+objects=data/edgar/objects
+target/release/us-archive fetch "$db" "$objects" \
+  --form 10-K,10-K/A,10-KT,10-KT/A --limit 10000 --workers 4 --gzip \
+  > annual-results.log 2> annual-errors.log
+```
+
+The worker count defaults to one and ranges from one to six. All threads share the same SEC pacing clock. Request starts are at least 205 ms apart, or slower when policy requires it. The clock is local to one process. Avoid overlapping SEC fetches on the same network. With concurrent workers the output order follows completion. Use CIK and accession together to identify each result.
+
+- A 404 logs the CIK, accession, form, request path and HTTP status. That job becomes `failed` with a stored reason. The remaining queue continues. The command exits nonzero at the end if any selected jobs failed.
+- HTTP 429 and the SEC request rate threshold page pause new requests. A 503 with `Retry-After` also triggers a shared pause. The archive retries the same request once the hold expires, even after repeated limits. It supports seconds and HTTP dates, and waits ten minutes for a rate limit without a header. The latest deadline wins. A cooldown beyond the 24-hour safety bound stops the process for operator review.
+- A missing contact, ordinary authorization denial, disk reserve breach or storage I/O error stops dispatch. The interrupted row retains its original state. Other requests already in flight can finish. Ordinary transport errors and eligible server errors get up to three attempts, subject to policy.
+- `--retry` selects only failed jobs and reuses any stored source. To revisit a single issuer, combine it with `--cik`, `--form` and a date window. Check the date and filename in the SEC inventory before substituting any document.
 
 | Job state | Evidence |
 |---|---|
@@ -46,7 +63,7 @@ Use one worker with one object directory per database. The fetch and reparse com
 | review | Output saved with a warning or partial coverage |
 | failed | Fetch or parse failure. Inspect `jobs.reason` and any retained raw object |
 
-Read `objects/<raw_hash>` and `objects/<parsed_hash>` for uncompressed runs. Verification rehashes saved objects and checks the derived document's raw digest and form. It also checks the accession on parsed current reports and hashes of separately fetched exhibits. Verification reports failures separately from review cases. It does not establish the accuracy of every reported figure. A full 8-K above the 64 MiB body limit falls back to the primary and up to 32 indexed HTML or text exhibits within a separate 64 MiB budget. The fallback records partial coverage and stays in review. PDF, image-only and unsupported documents may need other tools.
+Read `objects/<raw_hash>` and `objects/<parsed_hash>` for uncompressed runs. Verification rehashes saved objects and checks the derived document's raw digest and form. It also checks the accession on parsed current reports, hashes of separately fetched exhibits and item headings, line bounds and body hashes for the 10-K and 8-K families. Verification reports failures separately from review cases. It does not establish the accuracy of every reported figure. A full 8-K above the 64 MiB body limit falls back to the primary and up to 32 indexed HTML or text exhibits within a separate 64 MiB budget. The fallback records partial coverage and stays in review. PDF, image-only and unsupported documents may need other tools.
 
 ### Run a filing window and keep an audit trail
 
@@ -63,7 +80,7 @@ target/release/us-archive verify "$db" "$objects" --manifest data/edgar/attempts
 
 On Linux, `--reserve-mib` checks the object filesystem before each new filing. The default is 1,024 MiB. A large filing can still use part of this reserve. For other operating systems omit that option. Gzip is optional. A directory can contain both plain and compressed objects. Hashes always refer to the original uncompressed bytes. Reads reject duplicate encodings, digest mismatches, invalid compressed streams and oversized expansion. For either encoding, use `us-archive read OBJECTS SHA256 NEW_FILE` to export verified bytes.
 
-The manifest is a new JSON Lines file with one row per attempted issuer and accession. It covers the whole database and excludes pending jobs. It includes hashes, source identity, parser status, flags and available document counts. Treat the export as incomplete if verification returns an error. `verified` means the saved objects passed integrity checks. A review row still requires investigation. Count distinct accessions separately from issuer jobs. Joint registrations create multiple rows for a single filing.
+The manifest is a new JSON Lines file with one row per attempted issuer and accession. It covers the whole database and excludes pending jobs. It includes hashes, source identity, parser status, failure reasons, flags and available document counts. If verification prints final totals followed by `unresolved failed jobs`, the manifest includes those failures. An earlier error can leave an incomplete manifest. `verified` means the saved objects passed integrity checks. A review row still requires investigation. Count distinct accessions separately from issuer jobs. Joint registrations create multiple rows for a single filing.
 
 After a parser update, rerun selected forms without further downloads. This example reprocesses every saved 10-Q and amendment across the indexed date range. The database records the previous and new hashes and labels in `parse_revisions`. Old objects remain available. Partial reports that used separately retrieved exhibits stay unchanged.
 

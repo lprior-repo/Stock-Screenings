@@ -18,6 +18,8 @@ pub enum Error {
     Integrity(String),
     #[error("resource limit: {0}")]
     Limit(String),
+    #[error("SEC access suspended: {0}")]
+    SecAccess(String),
     #[error("source unavailable: {0}")]
     Source(String),
     #[error("refresh blocked: {reason}")]

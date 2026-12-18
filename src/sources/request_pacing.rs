@@ -88,6 +88,21 @@ impl RequestPacing {
         }
     }
 
+    /// Remaining time on the shared clock. None denotes an indefinite hold.
+    pub(super) fn remaining(&self) -> Result<Option<Duration>> {
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| Error::Integrity("request pacing lock poisoned".into()))?;
+        Ok(match state.cooldown {
+            Some(Cooldown::UntilRefreshEnds) => None,
+            Some(Cooldown::Until(deadline)) => {
+                Some(deadline.saturating_duration_since(Instant::now()))
+            }
+            None => Some(Duration::ZERO),
+        })
+    }
+
     pub(super) fn active_cooldown(&self) -> Result<Option<String>> {
         let state = self
             .state

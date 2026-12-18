@@ -51,6 +51,9 @@ impl Objects<'_> {
         }
         fs::create_dir_all(self.dir)?;
         let hash = sha256(bytes);
+        // Co-registrants can return identical bytes on concurrent requests.
+        static WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _write = WRITES.lock().map_err(|_| "archive write lock poisoned")?;
         let plain = self.dir.join(&hash);
         let compressed = plain.with_extension("gz");
         if plain.try_exists()? || compressed.try_exists()? {

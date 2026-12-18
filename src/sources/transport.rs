@@ -239,6 +239,13 @@ impl Provider {
         Self::Live(Box::new(LiveProvider::new(policy, true)))
     }
 
+    pub(super) fn sec_delay(&self) -> Result<Option<Duration>> {
+        match self {
+            Self::Live(provider) => provider.sec_pacing.remaining(),
+            Self::Fixture(_) => Ok(Some(Duration::ZERO)),
+        }
+    }
+
     pub fn live_free(policy: &Policy) -> Self {
         Self::Live(Box::new(LiveProvider::new(policy, false)))
     }
@@ -986,7 +993,7 @@ impl LiveProvider {
                         Delivery::Failed {
                             body: None,
                             code: "rate_limited",
-                            detail: "HTTP 403; SEC request rate threshold exceeded".into(),
+                            detail: format!("HTTP {status}; SEC request rate threshold exceeded"),
                             retry: Retry::Stop,
                         }
                     } else if api_rate_limited {
@@ -1006,6 +1013,16 @@ impl LiveProvider {
                             true,
                         )?
                     };
+                    if request.service == Service::Sec
+                        && let Delivery::Failed { code, .. } = &mut delivery
+                    {
+                        if status == 404 {
+                            *code = "sec_not_found";
+                        }
+                        if status == 503 && cooldown.is_some() {
+                            *code = "sec_retry_after";
+                        }
+                    }
                     if demo_credential
                         && matches!(status, 401..=403)
                         && let Delivery::Failed { code, detail, .. } = &mut delivery
@@ -1060,8 +1077,21 @@ impl LiveProvider {
         retry_after: Option<&str>,
     ) -> Result<(Option<Duration>, Option<Duration>)> {
         let now = time::OffsetDateTime::now_utc();
+        // EDGAR's threshold page specifies ten minutes below the limit.
+        let retry_after = if service == Service::Sec {
+            retry_after.or(Some("600"))
+        } else {
+            retry_after
+        };
         let cooldown = cooldown_from_retry_after(retry_after, now);
         let persisted = persisted_hold(retry_after, now);
+        // Keep long SEC Retry-After values as real deadlines so the archive
+        // can wait them out. A nonrepresentable delay stays fail-closed.
+        let cooldown = if service == Service::Sec {
+            persisted
+        } else {
+            cooldown
+        };
         let until = cooldown.and_then(|duration| Instant::now().checked_add(duration));
         if let Some(pacing) = self.pacing(service) {
             pacing.apply_cooldown(until)?;
@@ -1164,10 +1194,17 @@ impl LiveProvider {
 
 fn sec_rate_limit_page(status: u16, body: &[u8]) -> bool {
     const THRESHOLD: &[u8] = b"request rate threshold exceeded";
-    status == 403
-        && body
-            .windows(THRESHOLD.len())
-            .any(|part| part.eq_ignore_ascii_case(THRESHOLD))
+    // A filing can quote a rate-limit message. On a 200 require the
+    // actual SEC interstitial title near the start of the document.
+    const TITLE: &[u8] = b"<title>SEC.gov | Request Rate Threshold Exceeded</title>";
+    let (sample, needle) = match status {
+        403 => (body, THRESHOLD),
+        200 => (body.get(..4096).unwrap_or(body), TITLE),
+        _ => return false,
+    };
+    sample
+        .windows(needle.len())
+        .any(|part| part.eq_ignore_ascii_case(needle))
 }
 
 fn demo_request_allowed(request: &Request) -> bool {
@@ -1650,6 +1687,50 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn sec_threshold_is_distinct_from_access_denials_and_missing_documents() {
+        let html = b"<html><head><title>SEC.gov | Request Rate Threshold Exceeded</title></head>";
+        assert!(super::sec_rate_limit_page(403, html));
+        assert!(super::sec_rate_limit_page(200, html));
+        assert!(!super::sec_rate_limit_page(404, html));
+        assert!(!super::sec_rate_limit_page(
+            403,
+            b"Undeclared Automated Tool"
+        ));
+        assert!(!super::sec_rate_limit_page(
+            200,
+            b"Item 1. Request rate threshold exceeded"
+        ));
+    }
+
+    #[test]
+    fn sec_retry_after_is_shared_across_archive_workers() {
+        let provider = offline_live_provider();
+        let worker = provider.clone();
+        assert!(
+            matches!(provider.register_cooldown(Service::Sec, None), Ok((Some(delay),_)) if delay==Duration::from_secs(600))
+        );
+        for value in ["1800", "5"] {
+            assert!(
+                provider
+                    .register_cooldown(Service::Sec, Some(value))
+                    .is_ok()
+            );
+        }
+        assert!(matches!(worker.sec_pacing.remaining(),Ok(Some(delay)) if delay.as_secs()>1700));
+        assert!(matches!(worker.sec_pacing.reserve(), Ok(Some(_))));
+        assert!(matches!(
+            worker.fmp_pacing.remaining(),
+            Ok(Some(Duration::ZERO))
+        ));
+        assert!(
+            provider
+                .register_cooldown(Service::Sec, Some("86401"))
+                .is_ok()
+        );
+        assert!(matches!(worker.sec_pacing.remaining(), Ok(None)));
     }
 
     fn offline_live_provider() -> LiveProvider {

@@ -1,5 +1,9 @@
 //! Bulk discovery independent of the investment universe. A CIK identifies a
 //! registrant, not necessarily an operating company or a tradable security.
+#[path = "us_archive/batch.rs"]
+mod batch;
+#[path = "us_archive/integrity.rs"]
+mod integrity;
 #[path = "us_archive/objects.rs"]
 mod objects;
 #[path = "us_archive/quarter.rs"]
@@ -84,7 +88,7 @@ enum Command {
         cik: String,
         output: PathBuf,
     },
-    /// Resume a bounded batch. Use a single worker per archive.
+    /// Resume a bounded batch. Use one fetch process per archive.
     Fetch {
         db: PathBuf,
         output: PathBuf,
@@ -113,6 +117,9 @@ enum Command {
         limit: u32,
         #[arg(long)]
         retry: bool,
+        /// Concurrent downloads and parsing, sharing a single SEC request clock.
+        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u8).range(1..=6))]
+        workers: u8,
     },
 }
 
@@ -260,13 +267,14 @@ fn main() -> Result<()> {
             reserve_mib,
             limit,
             retry,
+            workers,
         } => {
             let _lease = worker_lease(&db)?;
             let conn =
                 Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
             conn.busy_timeout(std::time::Duration::from_secs(30))?;
-            let mut client =
-                screener::sources::SecDocumentFetcher::live(&screener::policy::load(&policy)?.0);
+            let client =
+                screener::sources::SecDocumentFetcher::archive(&screener::policy::load(&policy)?.0);
             let jobs = select_jobs(
                 &conn,
                 Selection {
@@ -280,34 +288,15 @@ fn main() -> Result<()> {
                 },
             )?;
             let store = Objects { dir: &output, gzip };
-            let mut failed = 0usize;
-            for mut job in jobs {
+            batch::run(
+                conn,
+                jobs,
+                &store,
+                client,
+                workers,
                 #[cfg(target_os = "linux")]
-                store.check_space(reserve_mib)?;
-                let result = process(Some(&mut client), &store, &mut job);
-                let (status, parsed, reason) = match result {
-                    Ok((label, hash)) => (label, Some(hash), None),
-                    Err(e) => {
-                        failed = failed.saturating_add(1);
-                        ("failed", None, Some(e.to_string()))
-                    }
-                };
-                conn.execute("update jobs set state=?,raw_hash=?,parsed_hash=?,reason=? where cik=? and accession=?",params![status,job.hash,parsed,reason,job.cik,job.acc])?;
-                println!("{} {} {} {status}", job.cik, job.acc, job.form);
-                if reason.as_ref().is_some_and(|r| {
-                    r.contains("SEC fetch")
-                        && (r.contains("unavailable")
-                            || r.contains("rate_limit")
-                            || r.contains("(http_403)")
-                            || r.contains("(http_429)"))
-                }) {
-                    return Err("SEC access unavailable. Stopped batch and saved the attempted job for retry".into());
-                }
-            }
-            if failed > 0 {
-                return Err(format!("{failed} failed: see jobs.reason").into());
-            }
-            Ok(())
+                reserve_mib,
+            )
         }
     }
 }
@@ -880,7 +869,7 @@ fn verify(db: &Connection, dir: &Path, manifest: Option<&Path>) -> Result<()> {
     let mut summary = std::collections::BTreeMap::<String, usize>::new();
     let store = Objects { dir, gzip: false };
     let mut stmt = db.prepare(
-        "select accession,form,state,raw_hash,parsed_hash,cik,filed,items,primary_doc from jobs where state<>'pending' order by cik,accession",
+        "select accession,form,state,raw_hash,parsed_hash,cik,filed,items,primary_doc,reason from jobs where state<>'pending' order by cik,accession",
     )?;
     let mut rows = stmt.query([])?;
     let mut checked = 0usize;
@@ -900,6 +889,10 @@ fn verify(db: &Connection, dir: &Path, manifest: Option<&Path>) -> Result<()> {
             store.read(h, screener::model::MAX_PAYLOAD_BYTES)?;
         }
         if state == "failed" {
+            entry
+                .as_object_mut()
+                .ok_or("manifest object")?
+                .insert("reason".into(), json!(row.get::<_, Option<String>>(9)?));
             if let Some(writer) = output.as_mut() {
                 writeln!(writer, "{entry}")?;
             }
@@ -908,6 +901,10 @@ fn verify(db: &Connection, dir: &Path, manifest: Option<&Path>) -> Result<()> {
         }
         let h = parsed.ok_or("missing parsed object")?;
         let obj: serde_json::Value = serde_json::from_slice(&store.load(&h)?)?;
+        if screener::dossier::filing::supported(&form) {
+            integrity::check_items(&obj)
+                .map_err(|e| format!("{cik} {acc} item verification failed: {e}"))?;
+        }
         if let Some(pdfs) = obj.get("pdfs") {
             for pdf in pdfs.as_array().ok_or("bad PDF list")? {
                 let hash = pdf
@@ -1077,7 +1074,7 @@ mod tests {
         let store = Objects { dir, gzip: false };
         let raw = store.put(b"example")?;
         let parsed = Objects { dir, gzip: true }.put(&serde_json::to_vec(
-            &json!({"form":"8-K/A","accession":"0000000001-25-000001","sha256":raw}),
+            &json!({"form":"8-K/A","accession":"0000000001-25-000001","sha256":raw,"items":[],"lines":["example"]}),
         )?)?;
         db.execute(
             "update jobs set state='parsed',raw_hash=?,parsed_hash=?",
@@ -1088,6 +1085,18 @@ mod tests {
         let row: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
         assert_eq!(row.get("cik"), Some(&json!("0000000001")));
         assert!(verify(&db, dir, Some(&manifest)).is_err());
+        db.execute(
+            "update jobs set state='failed',parsed_hash=null,reason='HTTP 404'",
+            [],
+        )?;
+        let failed = dir.join("failed.jsonl");
+        assert!(verify(&db, dir, Some(&failed)).is_err());
+        let row: serde_json::Value = serde_json::from_slice(&fs::read(&failed)?)?;
+        assert_eq!(row.get("reason"), Some(&json!("HTTP 404")));
+        db.execute(
+            "update jobs set state='parsed',parsed_hash=?,reason=null",
+            [parsed],
+        )?;
         fs::write(dir.join(raw), b"changed")?;
         assert!(verify(&db, dir, None).is_err());
         Ok(())
