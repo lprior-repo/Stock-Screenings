@@ -156,6 +156,169 @@ fn cover_only(report: &filing::Filing) -> bool {
             .is_some_and(cover_list)
 }
 
+// EDGAR strips trailing spaces (zero sextets) from some uuencoded rows.
+// The length byte fixes the decoded length. Never strip bytes from a binary.
+fn uudecode(text: &str) -> Option<Vec<u8>> {
+    let mut lines = text.lines();
+    let header = lines.next()?.strip_prefix("begin 644 ")?;
+    if header.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == "end" {
+            return lines.next().is_none().then_some(bytes);
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let (&count, rest) = line.as_bytes().split_first()?;
+        let n = usize::from(count.checked_sub(32)?);
+        if n > 45
+            || rest.len() > n.div_ceil(3).checked_mul(4)?
+            || !rest.iter().all(|c| (32..=96).contains(c))
+        {
+            return None;
+        }
+        let mut sextets = rest
+            .iter()
+            .map(|v| v.saturating_sub(32) & 63)
+            .chain(std::iter::repeat(0));
+        let mut row = Vec::with_capacity(45);
+        for _ in 0..n.div_ceil(3) {
+            let (a, b, c, d) = (
+                sextets.next()?,
+                sextets.next()?,
+                sextets.next()?,
+                sextets.next()?,
+            );
+            row.extend([(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]);
+        }
+        bytes.extend_from_slice(row.get(..n)?);
+    }
+    None
+}
+
+fn same_body(block: &str, bytes: &[u8]) -> Option<bool> {
+    let (_, text) = block.split_once("<TEXT>")?;
+    let body = text.strip_suffix("</TEXT>")?.trim();
+    if body.starts_with("begin ") {
+        return Some(uudecode(body)? == bytes);
+    }
+    let member = std::str::from_utf8(bytes).ok()?.replace("\r\n", "\n");
+    let target = member.trim();
+    if target.is_empty() {
+        return Some(false);
+    }
+    if let Some(inner) = target
+        .strip_prefix("<DOCUMENT>")
+        .and_then(|s| s.strip_suffix("</DOCUMENT>"))
+    {
+        return Some(inner.trim() == block);
+    }
+    for tag in ["XBRL", "XML"] {
+        if let Some(inner) = body
+            .strip_prefix(&format!("<{tag}>"))
+            .and_then(|s| s.strip_suffix(&format!("</{tag}>")))
+        {
+            return Some(inner.trim() == target);
+        }
+    }
+    Some(body == target)
+}
+
+fn verify_members(package: &[u8], submission: &[u8], names: &BTreeSet<String>) -> Option<usize> {
+    let mut zip = zip::ZipArchive::new(Cursor::new(package)).ok()?;
+    let text = std::str::from_utf8(submission).ok()?.replace("\r\n", "\n");
+    let mut remaining = model::MAX_PAYLOAD_BYTES;
+    let mut seen = BTreeSet::new();
+    for piece in text.split("<DOCUMENT>").skip(1) {
+        let block = piece.split_once("</DOCUMENT>")?.0.trim();
+        let header = block.split_once("<TEXT>")?.0;
+        let mut filenames = header.lines().filter_map(|l| l.strip_prefix("<FILENAME>"));
+        let name = filenames.next()?.trim();
+        if filenames.next().is_some() || !names.contains(name) || !seen.insert(name) {
+            return None;
+        }
+        let file = zip.by_name(name).ok()?;
+        let size = file.size();
+        remaining = remaining.checked_sub(size)?;
+        let mut member = Vec::new();
+        file.take(size.checked_add(1)?)
+            .read_to_end(&mut member)
+            .ok()?;
+        if u64::try_from(member.len()).ok()? != size || !same_body(block, &member)? {
+            return None;
+        }
+    }
+    (seen.len() == names.len() && !seen.is_empty()).then_some(seen.len())
+}
+
+fn reconciled_exhibit(report: &filing::Filing, index: &str) -> bool {
+    let codes = index.split(',').map(str::trim).collect::<BTreeSet<_>>();
+    let primary = report
+        .items
+        .iter()
+        .map(|i| i.item.as_str())
+        .filter(|s| *s != "9.01")
+        .collect::<BTreeSet<_>>();
+    if primary != codes
+        || codes.contains("")
+        || primary.is_empty()
+        || report.items.iter().any(|i| i.occurrences.len() != 1)
+    {
+        return false;
+    }
+    let Some(item) = report.items.iter().find(|i| i.item == "9.01") else {
+        return false;
+    };
+    if item.heading != "Item 9.01 Financial Statements and Exhibits" {
+        return false;
+    }
+    if cover_only(report) {
+        return true;
+    }
+    let Some([row, heading, num, description, tail @ ..]) =
+        report.lines.get(item.heading_line..item.end_line_inclusive)
+    else {
+        return false;
+    };
+    let Some(kind) = num
+        .strip_suffix(" | |")
+        .filter(|s| matches!(*s, "3.2" | "99.1"))
+    else {
+        return false;
+    };
+    let mut covers = vec![row.clone(), heading.clone()];
+    covers.extend_from_slice(tail);
+    let mut exhibits = report.attachments.iter().filter(|a| {
+        !a.kind.starts_with("EX-101.")
+            && !matches!(a.kind.as_str(), "GRAPHIC" | "XML" | "JSON" | "ZIP")
+    });
+    let Some(ex) = exhibits.next() else {
+        return false;
+    };
+    !description.trim().is_empty()
+        && !description.contains('|')
+        && cover_list(&covers)
+        && report
+            .inline_xbrl
+            .as_ref()
+            .is_some_and(|doc| !doc.truncated && !doc.facts.is_empty())
+        && report.attachments.iter().any(|a| a.kind == "EX-101.SCH")
+        && exhibits.next().is_none()
+        && ex.kind == format!("EX-{kind}")
+        && ex
+            .lines
+            .as_ref()
+            .is_some_and(|l| l.iter().any(|s| !s.trim().is_empty()))
+        && report.links.len() == 1
+        && ex
+            .filename
+            .as_ref()
+            .is_some_and(|f| report.links.first() == Some(f))
+}
+
 impl Evidence<'_> {
     pub(super) fn check(
         &self,
@@ -258,10 +421,15 @@ impl Evidence<'_> {
                 .issues
                 .insert("SEC detail and header document counts missing or inconsistent".into());
         }
+        let mut verified_members = None;
         let bundle = if let Some(receipt) = self.bundle {
             let bytes = store.payload_bytes(&receipt.hash)?;
             Some(names.as_ref().is_some_and(|n| {
-                same_submission(&bytes, &f.accession, n, submission) == Some(true)
+                let same = same_submission(&bytes, &f.accession, n, submission) == Some(true);
+                if same {
+                    verified_members = verify_members(&bytes, submission, n);
+                }
+                same
             }))
         } else {
             None
@@ -273,12 +441,39 @@ impl Evidence<'_> {
                 .issues
                 .insert("SEC ZIP submission not verified".into());
         }
-        if consistent && bundle == Some(true) {
-            report.alerts.insert("Every embedded filename matches the SEC directory and ZIP. The ZIP submission matches after line-ending normalization. The declared count variance remains open.".into());
+        let aligned = consistent
+            && report.accession.as_ref() == Some(&f.accession)
+            && report.filename.as_ref() == Some(&f.primary_document)
+            && report.report_period_end.is_some()
+            && report.report_period_end == f.report_date
+            && declared.is_some()
+            && declared == indexed;
+        let count_issue = "declared document count differs from included DOCUMENT blocks";
+        let item_issue = "index and primary text disagree on item 9.01";
+        let inventory_verified = aligned
+            && bundle == Some(true)
+            && verified_members.and_then(|n| u64::try_from(n).ok()?.checked_add(1)) == declared;
+        if inventory_verified && report.issues.remove(count_issue) {
+            report.alerts.insert("Header count exceeds the public inventory by one. All published members match individually, including binary exhibits. The reason for the count difference is unknown.".into());
+        }
+        if bundle == Some(true) && verified_members.is_none() {
+            report
+                .issues
+                .insert("SEC ZIP individual member contents unverified".into());
+        }
+        let exhibit_verified = aligned
+            && report.issues.len() == 1
+            && report.issues.contains(item_issue)
+            && f.items
+                .as_deref()
+                .is_some_and(|s| reconciled_exhibit(report, s));
+        if exhibit_verified {
+            report.issues.remove(item_issue);
+            report.alerts.insert("SEC index omits Item 9.01. The primary lists it explicitly and its exhibit list reconciles. All other items match.".into());
         }
         Ok(
             json!({"sources":self,"identity":true,"directory_matches":consistent,
-            "bundle_matches":bundle,"declared":declared,"embedded":names.map(|v|v.len())}),
+            "verified_members":verified_members,"count_variance_reconciled":inventory_verified,"extra_exhibit_item_reconciled":exhibit_verified,"bundle_matches":bundle,"declared":declared,"embedded":names.map(|v|v.len())}),
         )
     }
 }
@@ -394,5 +589,52 @@ mod tests {
         assert!(!cover_list(&lines));
         lines.truncate(3);
         assert!(!cover_list(&lines));
+    }
+}
+
+pub(super) fn images(bytes: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Vec::new();
+    };
+    text.split("<DOCUMENT>")
+        .skip(1)
+        .take(512)
+        .filter_map(|b| {
+            let (header, body) = b.split_once("<TEXT>")?;
+            if !header.lines().any(|s| s == "<TYPE>GRAPHIC") {
+                return None;
+            }
+            let name = header.lines().find_map(|l| l.strip_prefix("<FILENAME>"))?;
+            let data = uudecode(body.split_once("</TEXT>")?.0.trim())?;
+            (data.starts_with(&[255, 216, 255]) && data.ends_with(&[255, 217]))
+                .then(|| (name.to_owned(), data))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod member_tests {
+    use super::*;
+    #[test]
+    fn check_each_standalone_file() {
+        let xml = "<TYPE>XML\n<TEXT>\n<XML>\n<root/>\n</XML>\n</TEXT>";
+        assert_eq!(same_body(xml, b"<root/>\r\n"), Some(true));
+        assert_eq!(same_body(xml, b"<other/>"), Some(false));
+        assert_eq!(
+            same_body(xml, format!("<DOCUMENT>\n{xml}\n</DOCUMENT>").as_bytes()),
+            Some(true)
+        );
+        assert_eq!(
+            same_body(xml, b"<DOCUMENT>\n<TYPE>XML\n</DOCUMENT>"),
+            Some(false)
+        );
+    }
+    #[test]
+    fn uuencoded_binary_checks_content_and_length() {
+        assert_eq!(uudecode("begin 644 a\n#0V%T\n\nend"), Some(b"Cat".to_vec()));
+        assert_eq!(uudecode("begin 644 a\n#\nend"), Some(vec![0; 3]));
+        assert_eq!(uudecode("begin 644 a\n#0V%T"), None);
+        assert_eq!(uudecode("begin 644 a\n#0V%TT\nend"), None);
+        assert_eq!(uudecode("begin 644 a\n#0V%T\nend\nextra"), None);
     }
 }

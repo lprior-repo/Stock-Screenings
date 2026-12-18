@@ -279,6 +279,31 @@ impl<'a> Collector<'a> {
         }
     }
 
+    pub(super) fn issuer_facts(&self, id: &str) -> Result<Option<Vec<u8>>> {
+        let mut hashes = self
+            .attempts
+            .iter()
+            .filter(|a| {
+                a.state == AttemptState::Success
+                    && a.dataset == Dataset::SecCompanyFacts
+                    && a.subject.as_deref() == Some(id)
+            })
+            .filter_map(|a| a.payload_hash.as_deref());
+        let Some(hash) = hashes.next() else {
+            return Ok(None);
+        };
+        if hashes.any(|h| h != hash) {
+            return Ok(None);
+        }
+        if let Some(stage) = self.staging.as_ref() {
+            return stage.read_payload(hash).map(Some);
+        }
+        Ok(self
+            .payloads
+            .iter()
+            .find(|p| p.reference.hash == hash)
+            .map(|p| p.bytes.clone()))
+    }
     pub fn payload(&self, index: usize) -> Result<&RawPayload> {
         if let Some((current_index, payload)) = &self.current
             && *current_index == index

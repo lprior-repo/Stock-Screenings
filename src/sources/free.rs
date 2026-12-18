@@ -95,6 +95,9 @@ fn acquire(
     let mut entities = entities::collect_free(members, collector)?;
     let mut macro_series =
         capture_live_inputs(options, policy, provider, collector, &mut entities)?;
+    for work in &mut entities.securities {
+        super::split_audit::apply_facts(collector, &mut work.security, &options.as_of)?;
+    }
     add_gap(
         &mut collector.gaps,
         None,
@@ -310,6 +313,15 @@ pub(super) fn acquire_market_data(
     for work in securities {
         let ticker = work.security.ticker.trim().to_ascii_uppercase();
         work.security.price_history = history.get(&ticker).cloned();
+        if !provider.synthetic() && tickers.len() <= 25 && work.security.price_date.is_some() {
+            super::split_audit::audit(
+                provider,
+                collector,
+                &mut work.security,
+                &split_start,
+                &options.as_of,
+            )?;
+        }
     }
     Ok(())
 }

@@ -71,6 +71,8 @@ struct Ratios {
 }
 #[derive(Deserialize)]
 struct SnapshotChecks {
+    #[serde(default)]
+    split_audit: serde_json::Value,
     annuals: Vec<Year>,
     exact_usd_close: Option<Decimal>,
     nasdaq_display_comparison: Option<Outcome>,
@@ -130,6 +132,7 @@ struct Reconciliation {
 pub(super) struct Findings {
     #[serde(skip)]
     pub(super) hash: String,
+    split_review: Option<String>,
     filing_alerts: Vec<String>,
     filings: filings::Coverage,
     annual_fields: Counts,
@@ -144,6 +147,28 @@ pub(super) struct Findings {
 
 fn display(n: Option<Decimal>) -> String {
     n.map_or_else(|| "unavailable".into(), |v| v.to_string())
+}
+
+fn split_summary(audit: &serde_json::Value) -> Option<String> {
+    if audit.get("verified")?.as_bool()? {
+        let n = audit.get("session_count")?.as_u64()?;
+        let events = audit.get("events")?.as_array()?.len();
+        let noun = if events == 1 { "event" } else { "events" };
+        Some(format!(
+            "The feeds agreed across {n} sessions with {events} recorded split {noun}. See the audit for dates and SEC ratio evidence."
+        ))
+    } else {
+        let reason = audit
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .or_else(|| {
+                audit
+                    .pointer("/coverage/limitation")
+                    .and_then(serde_json::Value::as_str)
+            })
+            .unwrap_or("SEC conversion ratio or coverage check failed");
+        Some(format!("Withheld. {reason}"))
+    }
 }
 
 pub(super) fn summarize(
@@ -161,6 +186,7 @@ pub(super) fn summarize(
     let mut result = Findings {
         hash: hash.into(),
         filings: filings.coverage,
+        split_review: split_summary(&checks.split_audit),
         ..Findings::default()
     };
     for alert in filings.blockers {
@@ -307,6 +333,14 @@ pub(super) fn render(md: &mut String, reviews: &Reviews) {
                 "incomplete"
             }
         ));
+    }
+    if reviews.values().any(|r| r.split_review.is_some()) {
+        md.push_str("\n### Split history\n\n");
+        for (ticker, r) in reviews {
+            if let Some(text) = &r.split_review {
+                md.push_str(&format!("- **{ticker}** {text}\n"));
+            }
+        }
     }
     md.push_str("\n### Financial comparisons\n");
     md.push_str("\nEach cell shows **matched / conflicting / unavailable**. A dash means no checks ran in that group. Annual fields compare SEC mappings with filing text on SEC-based snapshots, or provider values with SEC mappings on feed-based snapshots. The provider vs SEC column counts only periods with a provider row. Arithmetic checks a provider against itself.\n\n| Security | Annual fields | Provider vs SEC | Provider arithmetic | Nasdaq ratios |\n|---|---:|---:|---:|---:|\n");

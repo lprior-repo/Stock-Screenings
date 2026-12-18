@@ -57,6 +57,7 @@ pub(super) enum PublicFeed {
     Bls,
     Treasury,
     Nasdaq,
+    Yahoo,
 }
 
 impl PublicFeed {
@@ -66,6 +67,7 @@ impl PublicFeed {
             Self::Bls => "api.bls.gov",
             Self::Treasury => "home.treasury.gov",
             Self::Nasdaq => "api.nasdaq.com",
+            Self::Yahoo => "query1.finance.yahoo.com",
         }
     }
 }
@@ -1105,6 +1107,12 @@ impl LiveProvider {
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/json, text/html, text/plain",
             )
             .header("Accept-Encoding", "gzip");
+        if request.service == Service::Public(PublicFeed::Yahoo) {
+            builder = builder.header(
+                "User-Agent",
+                "Mozilla/5.0 (compatible; StockScreenings/1.0)",
+            );
+        }
         if let Some(secret) = self.credentials.get(request.service) {
             builder = match request.service {
                 Service::Fmp => builder.query("apikey", secret),
@@ -1140,7 +1148,7 @@ impl LiveProvider {
             Service::Fmp => Some(&self.fmp_pacing),
             Service::TwelveData => Some(&self.twelve_data_pacing),
             Service::Eodhd => Some(&self.eodhd_pacing),
-            Service::Public(PublicFeed::Nasdaq) => Some(&self.nasdaq_pacing),
+            Service::Public(PublicFeed::Nasdaq | PublicFeed::Yahoo) => Some(&self.nasdaq_pacing),
             Service::Public(PublicFeed::Bls) => Some(&self.bls_pacing),
             Service::Public(PublicFeed::Treasury) => Some(&self.treasury_pacing),
             Service::Fred | Service::Public(PublicFeed::FredCsv) => Some(&self.fred_pacing),
@@ -1312,7 +1320,7 @@ fn classify_body(
                 retrieved_at: timestamp.into(),
             }),
             code: "response_too_large",
-            detail: "response exceeds 32 MiB; retained bounded prefix, never parsed as complete"
+            detail: "response exceeds the configured body limit. Retained prefix is incomplete"
                 .into(),
             retry: Retry::Stop,
         }),

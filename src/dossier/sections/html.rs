@@ -128,7 +128,7 @@ impl TokenSink for Sink {
     }
 }
 
-pub(in crate::dossier) fn render_document(text: &str) -> Result<(Vec<String>, Vec<String>)> {
+pub fn render_document(text: &str) -> Result<(Vec<String>, Vec<String>)> {
     let tokenizer = Tokenizer::new(
         Sink(RefCell::new(Ok(Document::default()))),
         Default::default(),

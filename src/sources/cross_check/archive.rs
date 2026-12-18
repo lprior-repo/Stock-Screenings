@@ -713,6 +713,12 @@ pub fn archived_checks(
     {
         blockers.insert("snapshot split coverage unverified".into());
     }
+    let split_audit = super::super::split_audit::report(store, s, security, docs).unwrap_or_else(
+        |e| json!({"verified":false,"error":e,"coverage":security.split_history_coverage}),
+    );
+    if split_audit.get("verified").and_then(Value::as_bool) == Some(false) {
+        blockers.insert("split evidence failed independent replay or SEC ratio review".into());
+    }
     let price_check = public.map(|p| statements::equality(close, p.nasdaq_close_last));
     if price_check.is_some_and(|state| state != "matched") {
         blockers.insert("Nasdaq close needs review".into());
@@ -757,7 +763,7 @@ pub fn archived_checks(
         }
     }
     Ok(
-        json!({"mode":s.mode,"issuer":issuer.id,"name":issuer.name,"exact_usd_close":close,
+        json!({"mode":s.mode,"issuer":issuer.id,"name":issuer.name,"exact_usd_close":close,"split_audit":split_audit,
         "nasdaq_display_comparison":price_check,
         "financial_comparison":if s.financial_basis.is_some() {"SEC mapping vs filing text"}else{"provider vs SEC mapping"},
         "annuals":annuals,"snapshot_vs_fred":macro_checks}),

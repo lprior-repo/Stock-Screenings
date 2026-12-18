@@ -1,0 +1,1150 @@
+{
+  "scope": "December 2026 retrieval sample. A successful digest check does not validate the reporting claims.",
+  "selection": {
+    "all_forms": false,
+    "facts_sha256": "c24039826dcc538f3966436e0ae57c031b8073c03076ad8c43d0b72ee230c6ec",
+    "since": "2025-12-17",
+    "submissions_sha256": "f75e8e000822498a5104b9c366e174cd5c4bedc2c688af8c677c369e54e8c5a3",
+    "through": "2026-12-16"
+  },
+  "states": {
+    "parsed": 63,
+    "sections": 28,
+    "text_only": 9,
+    "review": 18
+  },
+  "jobs": [
+    {
+      "cik": "0000002969",
+      "accession": "0001193125-26-495952",
+      "form": "8-K/A",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "906aa32cd21b81a131e441ae804b8eec442616b4e4023f0f7df86bfb0cd5aa8b",
+      "parsed_sha256": "3dc8469fd44f7e0358085418b43ddee2a08e886eb682dc1fbbb55ec3cc82cc72"
+    },
+    {
+      "cik": "0000006951",
+      "accession": "0001628280-26-078645",
+      "form": "10-K",
+      "filed": "2026-12-11",
+      "state": "parsed",
+      "raw_sha256": "7554b266b57de21a353d77cc95c91013e21455ea918358e507f6069ee44b2fe1",
+      "parsed_sha256": "140ee6767e4eea3bcd22bd5b62b0a7a49aa0cfea2f8a44ee919737a289934e5c"
+    },
+    {
+      "cik": "0000008177",
+      "accession": "0001140361-26-048048",
+      "form": "10-Q",
+      "filed": "2026-12-14",
+      "state": "sections",
+      "raw_sha256": "ec1c3e94edb895e277f2a4081708f568b103c93f6eeec8ec5a242acf42e48214",
+      "parsed_sha256": "a1778ccedec42169275609637413437ca766362aca22989840e3678ec5e56663"
+    },
+    {
+      "cik": "0000010048",
+      "accession": "0001628280-26-079358",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "8f18f4070207d0b14b5172ba644c3f0dbb8c8ddee7b4b974b67763f4bc45bd7b",
+      "parsed_sha256": "f3d16c129dc7ac54bdcca3f5d5600a95f87b16b471195b0b22b48a487c07fca3"
+    },
+    {
+      "cik": "0000013156",
+      "accession": "0001193125-26-497744",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "917b1d464868704db676af7be19df9882c2048a9049cfc0a8ed2882f03461e69",
+      "parsed_sha256": "4936c7d50a043419fe131800e1066bb4cb966f327516c4d8acc5e7d0b5bbc9ca"
+    },
+    {
+      "cik": "0000014707",
+      "accession": "0000014707-26-000189",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "c5b44988868a4e578fdc315ec3ee243249be1cfe65d9e555c29482b3e538bdf8",
+      "parsed_sha256": "916da0c2efeb1cd0fbc64c67cab18a8dd7297d257250995bf0759916726fd1b9"
+    },
+    {
+      "cik": "0000016859",
+      "accession": "0001104659-26-137517",
+      "form": "6-K",
+      "filed": "2026-12-16",
+      "state": "text_only",
+      "raw_sha256": "74d49ca2c1f17c12f9ec735fbc689d50c7e260e636bcd7f57c5fa2698815beeb",
+      "parsed_sha256": "fbaf319a430d19fdf574ba9895a537e5648a14f45919ec022b3dffa7f8ee8b69"
+    },
+    {
+      "cik": "0000021535",
+      "accession": "0001437749-26-040032",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "eac9aaea922eefed07e103abdc44cb8b8ff688f960faf584d7a250e0ce42cef4",
+      "parsed_sha256": "1ada66be9889b34a414f00686ea08e92062340de9242612dea39c5b0ea2510a5"
+    },
+    {
+      "cik": "0000029989",
+      "accession": "0001213900-26-129927",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "9a259b25394ee4272ab3e0f74f656de77620485b589ec8708ed7b50e929cf2b4",
+      "parsed_sha256": "cf640f90b6010ef7f6d9631a2bdec4d9bb14a2ec6d5e44a8dbf8e43dbc96025f"
+    },
+    {
+      "cik": "0000039020",
+      "accession": "0001185185-26-006053",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "3fd632e55ebca62185ad86a910dbbdaf68963c7997b529dd60c42741f23c2952",
+      "parsed_sha256": "2fb03d2ff5fb9e77b1e4561aa72f508c7c1dfe7d0e14b813998180d3370fc42b"
+    },
+    {
+      "cik": "0000048465",
+      "accession": "0000048465-26-000079",
+      "form": "DEF 14A",
+      "filed": "2026-12-16",
+      "state": "text_only",
+      "raw_sha256": "4ce2e012a81668d085a5be8c33bd22dd4c5270fee75a08f73b8c613f6ce410f4",
+      "parsed_sha256": "b655a817e10c8a8c35cdcd78f65558f1d6e18295f9c54b11e7c9feb13a7a92ec"
+    },
+    {
+      "cik": "0000058361",
+      "accession": "0000058361-26-000086",
+      "form": "10-K",
+      "filed": "2026-12-11",
+      "state": "parsed",
+      "raw_sha256": "40e269edb80fbe520de5211206b94dafb7992904cf2775611beb2d168e1cb861",
+      "parsed_sha256": "ec3208116e781193d090c0769ec99ba3e97b1bbf34f2a461a9c67cefa4f82ed7"
+    },
+    {
+      "cik": "0000063754",
+      "accession": "0000063754-26-000360",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "40eb4ffda572a7e6dec9e88460689062463a355ab328cb9f330b715085096fe1",
+      "parsed_sha256": "e765e62e7245c7a6afb4cce89393d6f8eca3d0f844bc614e51755c75b489fb7f",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0000064472",
+      "accession": "0001193125-26-495977",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "review",
+      "raw_sha256": "08703313ac5408a473261a65ecb99baed0b86cf0347816b23babc5c44de0a9d0",
+      "parsed_sha256": "549e6a636792d55f3554902054ff2bfe157b8e1847097598c3eff9602df53272",
+      "issues": [
+        "key annual item 8 not located"
+      ]
+    },
+    {
+      "cik": "0000065312",
+      "accession": "0001437749-26-039996",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "c86b74abc758a09261f1fac5ad14eb9e5771ea25a718895a8d88ef4d74909faf",
+      "parsed_sha256": "9ce18de07d2b21028715870caada139dfc6c0d7edcc560e370049ad4c54d130b"
+    },
+    {
+      "cik": "0000066382",
+      "accession": "0000066382-26-000180",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "d3fcfe3be854c2e63f3ac8c3646a2b3e2cff8023a77d43494431d8a758982d59",
+      "parsed_sha256": "53f0fd1a361164a4f2ade060050ec12ef0851bdae32e3b0d7e9458bd99dff986"
+    },
+    {
+      "cik": "0000067716",
+      "accession": "0000067716-26-000097",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "5cbf790f3e1eece9d1342f4c8d26e18a95b1fe6e7f419ce36c60e8259932140f",
+      "parsed_sha256": "971013d1c3237a1fa26fee174e54db9f0198fb344a3e7b30d0c5ce92c35e9366"
+    },
+    {
+      "cik": "0000069422",
+      "accession": "0001493152-26-056995",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "4f5611ca87b37f88f4766017c1502d32e16a0800d6e7a19bfcbf4d2d2249ec47",
+      "parsed_sha256": "efc96998b9241d03fb9ce268069363f4dac367ab142ad1dc09346b9d859f0ab0"
+    },
+    {
+      "cik": "0000072331",
+      "accession": "0000072331-26-000087",
+      "form": "10-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "7cf6bdd228500013f1c1d5cbbc88201877c7b4b129a71050cae5f9c0237e02d3",
+      "parsed_sha256": "071e296ec708c446976e8dc4b39e2d98a3eb2fae32ae4758176c24ddb46641f1"
+    },
+    {
+      "cik": "0000072444",
+      "accession": "0001437749-26-039961",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "8f315bc28f48e3fb066a1b7a8d6874371e8a649e4a01416c9b0745dbcd10e4e1",
+      "parsed_sha256": "65450f5069fdf7916f4404c1d13f664b81fec0052e5a787bafefd1487fb1e7c4"
+    },
+    {
+      "cik": "0000073290",
+      "accession": "0001493152-26-057059",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "87f79f731d73f63103a81110615e35e166e4ed61d2148bf1f6773fd74081fdb4",
+      "parsed_sha256": "1d8c9a5ec015acdde9ed0d8f6a69c4260ae1476908760f52464b47119a407e8f"
+    },
+    {
+      "cik": "0000078890",
+      "accession": "0001140361-26-048328",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "918c60df5ac8103842b95b1ef37d9fb236fe8796b73bd842ff3883451d16f7d9",
+      "parsed_sha256": "903e98b583b9991f8ef3343e3bc6cc2169a7719eeefa8a0c0dfa296c492d0cde"
+    },
+    {
+      "cik": "0000079661",
+      "accession": "0001493152-26-056988",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "bbaf6090df66e37bc539e77226fda623b719ccaea5ef1f945c7a0278e48055f9",
+      "parsed_sha256": "0f95a7cf2ae6631af18bcd04db9d725c7a38022ca3d7b21c51ebaed1dc424185"
+    },
+    {
+      "cik": "0000080661",
+      "accession": "0000080661-26-000393",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "d20ca9a245409d7ac54721f6f0587e7d90218913975c014e63b0f7d9b4b488e1",
+      "parsed_sha256": "53c9cd9d5f5dedfb4b4083cc3f270feafc45df794b0dab6872b5dc62a8f51396"
+    },
+    {
+      "cik": "0000081033",
+      "accession": "0001193125-26-499406",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "f4f1bd4f22fe8a095cb5c71d042f4235e78d43d8d6ab6990645a4d31a0c62f08",
+      "parsed_sha256": "cb4cd35ecbb9b478eeb9640bf01c145950d704a88aba17b5579d4db5ad21908d",
+      "issues": [
+        "conflicting issuer CIKs in filing",
+        "cover CIK lacks a matching SEC context",
+        "inline issuer CIK mismatch",
+        "submission issuer CIK mismatch"
+      ]
+    },
+    {
+      "cik": "0000084112",
+      "accession": "0001493152-26-056816",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "6fb981418b3ec2fa289806ea865e31ef2da519772462a9ab56424a238c5738ea",
+      "parsed_sha256": "cec261704c420142fe58d6c4759d7129b3dea365e608d7cef8dcac2d641e49f1"
+    },
+    {
+      "cik": "0000084748",
+      "accession": "0000084748-26-000062",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "c1a33132f27141c933114b9482a26f4077116effbf073ec8d8c6d5cd4848a53b",
+      "parsed_sha256": "9c8dc327e1b1f44748a2793dd6baf32ef076af3aa2fa020fcd44e4e874432bbc"
+    },
+    {
+      "cik": "0000092230",
+      "accession": "0000092230-26-000135",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "2675b7d916cce6195970f51ae7babcb62f5698cb01737944d8727a9df551d74e",
+      "parsed_sha256": "72b2c6874a1383edf3f04d5b436fad9b289ebc1b787a5ee05409cb4f2fb05e10"
+    },
+    {
+      "cik": "0000093556",
+      "accession": "0001193125-26-497759",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "62759f40996874a071c4f138d825d2c3782c178eba5588987460fab38dbe7afa",
+      "parsed_sha256": "45153ad5e8e292faa14d4cd2f90fdcbc45d9c0e3920785ad193368f98777c103"
+    },
+    {
+      "cik": "0000094845",
+      "accession": "0000094845-26-000050",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "54d75815468dc4d7fca889ba0c54a9bd62e8758a4264d03a16d70be60df010ff",
+      "parsed_sha256": "f866ca4846e6cb1c6111f5839276077ce09d592d23d37537f51450584999d637",
+      "issues": [
+        "Item 9.01 present without embedded readable exhibits"
+      ]
+    },
+    {
+      "cik": "0000096021",
+      "accession": "0001104659-26-137621",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "a25647a37cae58374ca0cf8d0acdfbda645f792182d67de69620a41317809bbd",
+      "parsed_sha256": "ec574e63b08fed07b3410dac7dff10025c9344dfb8e185cae813648193773ae0"
+    },
+    {
+      "cik": "0000100493",
+      "accession": "0000100493-26-000089",
+      "form": "DEF 14A",
+      "filed": "2026-12-16",
+      "state": "text_only",
+      "raw_sha256": "c1d0c84f27f4d08fcdfdb754ee2511299c3e7e74bc04498d6331b0d12cf4c23d",
+      "parsed_sha256": "8dc615b035ff00e3f3d824a2636322136b3f50dec4afc742726a7499a21f6302"
+    },
+    {
+      "cik": "0000104918",
+      "accession": "0001193125-26-499481",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "9a40e2e6a9e5c62da20b28ee83ecb11b51f45ed5492d44ad187b1080008e2e8d",
+      "parsed_sha256": "3d21414042700136374d80d91b8db57e61d59c47b4d1ccc2efac77a1d84ed687"
+    },
+    {
+      "cik": "0000107140",
+      "accession": "0001628280-26-079649",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "3208c9e528d6c11223cb90b06c03afe2d9d5916b37de8ffdcaa5012c5d9fd13f",
+      "parsed_sha256": "05d70f789a0516871863b17c2dd2617d27b640efd4845bff0cf01d3ee8c4acb1",
+      "issues": [
+        "Complete submission unavailable. Only the primary and separately indexed text exhibits were processed. Review all remaining attachments.",
+        "Item 9.01 present without embedded readable exhibits"
+      ],
+      "supplemental_exhibits": [
+        {
+          "type": "EX-10.1",
+          "sha256": "f82c3ef4c23c78bb9421bfa6d2fb046a134135a7db57bbc2d33734200e0e9cb1"
+        }
+      ]
+    },
+    {
+      "cik": "0000312069",
+      "accession": "0001654954-26-010583",
+      "form": "6-K",
+      "filed": "2026-12-16",
+      "state": "text_only",
+      "raw_sha256": "e21755ab4396033875dbc002f4e1c110cfdb242a05883bddaaef708714bffa61",
+      "parsed_sha256": "5c607ac61338f2fde381de617fcf034d6ba308a7011399018000e42f856e4a1f"
+    },
+    {
+      "cik": "0000320335",
+      "accession": "0000320335-26-000240",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "75019846a379f3bd43b12101333eef15f644d2141f3a5992da79360f18a5d4f7",
+      "parsed_sha256": "5635b141fabcf5cbaa2b219d0897665c02826fc65b487430986f5722c50d1b03"
+    },
+    {
+      "cik": "0000354647",
+      "accession": "0001193125-26-499475",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "eba23383696b639fe966e819f6145b784bb8055ca7a410423729af49afee3b19",
+      "parsed_sha256": "39e301992de9da2741f53f4f264bfa059220e898bed57f49b28434213926dffe"
+    },
+    {
+      "cik": "0000700564",
+      "accession": "0000700564-26-000047",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "d5bf4afd4c05562c8df7c2a1b023c2604b4c86e0275679851c27cc568c3b4c67",
+      "parsed_sha256": "f277107af05a28870e943e01a1d60c3a8dce0bc656bc5b4fdcaff8920e038b25"
+    },
+    {
+      "cik": "0000708821",
+      "accession": "0000708821-26-000124",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "ab73954f454c0464388c7812a7aaafd354a277c2cf7d77dc0808c5c5a6e83d81",
+      "parsed_sha256": "36fb37ec2f67435ce564ac1c93371b3ab69fc36a6b0783fae55236d6a654a238"
+    },
+    {
+      "cik": "0000714562",
+      "accession": "0000714562-26-000074",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "41c0ae02e188c73f481ec722f149ab800520b58adf5e0c25c5a805eac177d26a",
+      "parsed_sha256": "1f1c8f7344f38a2eca46178d64dac93bc42e31f77f5ace5b42352caee5db5444"
+    },
+    {
+      "cik": "0000717720",
+      "accession": "0001437749-26-039825",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "d9a1379288fa5ca8054d852d728a65024ace96e20e35823c8ba2e08984a7c82a",
+      "parsed_sha256": "f7d2484043d49872afca28f8cf519d28f5658017d2271ec3605ab298498623fd"
+    },
+    {
+      "cik": "0000719413",
+      "accession": "0001437749-26-040042",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "6d7418c4e33d48d5015e99ccb3dd255570a06a058ee3a2c2be308c2f16873fea",
+      "parsed_sha256": "3fccf001a3ab2c5bf9642d6c10f6e776a505e248742e8789ded3e7705c1b5a66"
+    },
+    {
+      "cik": "0000730263",
+      "accession": "0000730263-26-000042",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "38df820d9260082150ebbe2849c58db032f23c6d0a121b9a6236b21c53c3e324",
+      "parsed_sha256": "8310f1ef1d8926a45aa29f29de5d93994fc4e9c69ac379462b74625c508edbf7"
+    },
+    {
+      "cik": "0000737758",
+      "accession": "0000737758-26-000064",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "28481ba73cb7623350ee7f31c51b5c06f5103422f93f184561e6fd5b2fc00af9",
+      "parsed_sha256": "9c572e5a86bbae869e5d5191addf7feb4dc2a28090ff97a715ee28ae9edccb3e"
+    },
+    {
+      "cik": "0000737758",
+      "accession": "0000737758-26-000069",
+      "form": "10-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "06a4df286ff794f9b1f7e8f97d5627efba035df35192674cf17115e870692437",
+      "parsed_sha256": "c1dc18ff35636659293a923a9ee7a2767c1d103b8713404293c24c420789b462"
+    },
+    {
+      "cik": "0000744452",
+      "accession": "0001104659-26-137430",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "6b2d336565b66b63198d108e853f87ea46cc1d9430f23cc93bb179c1b33c06aa",
+      "parsed_sha256": "03f845a7f65ed1e8cfe402e7ba5ec9e3e7dd26e9a4f5eedff067c26b63115509"
+    },
+    {
+      "cik": "0000752642",
+      "accession": "0001493152-26-057063",
+      "form": "8-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "2b926105a64aeaf756366b641e245e4455af2c0675d4887e132099f0462830ef",
+      "parsed_sha256": "9043a381c91139c58ea38e697e34c0492fcd252fc28f86564bf9cfa49eaedce5"
+    },
+    {
+      "cik": "0000771856",
+      "accession": "0001628280-26-079040",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "a3470b1f9eaaaa631fb871ae379fc7bcc2f3b2036cd3e24ab442a98fd759c887",
+      "parsed_sha256": "02ca83e53113cd275d048d4adb55f3dd8ec475c68bb8d41607f4543845841329"
+    },
+    {
+      "cik": "0000779544",
+      "accession": "0000779544-26-000045",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "3691894d0d3cafc8138d6e3cc6709537a26a1748d350b8deb813d7758b6922a2",
+      "parsed_sha256": "aac30afef54e66a2bd44f908de52697a67035ed81fb69f41cd6ae0a9c36f5cf2"
+    },
+    {
+      "cik": "0000785786",
+      "accession": "0001140361-26-048329",
+      "form": "DEF 14A",
+      "filed": "2026-12-16",
+      "state": "text_only",
+      "raw_sha256": "7535077aae78c579485db3a4f9edac6290a73bc1ca643f981f5a5f3c995309c5",
+      "parsed_sha256": "f0ec2f1e79d1f984bb4549b128d21944fd21a9e3d79aaabcca0ebcf2b8f15322"
+    },
+    {
+      "cik": "0000819793",
+      "accession": "0001140361-26-048327",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "827a64d9a73f3257b7d64556cc42ece3f25a5d041efd0ee69d765fa0c9109d5e",
+      "parsed_sha256": "8d5fb3da0532169403ac2090f32c8858cce33508407af81d0ca525b3617d4d50",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0000859070",
+      "accession": "0001437749-26-039884",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "a20e892d216d76715866840813173f1cda11c2109c77981dd676dd7f42b3c881",
+      "parsed_sha256": "47f892e808820891d31a74f8ed671d29372b208b0c9a53e60bcd926c4fb95b06"
+    },
+    {
+      "cik": "0000909832",
+      "accession": "0000909832-26-000185",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "badc146d2f148de63648eae25801e4ea9af5228814071804f4cd6d437f3dac9d",
+      "parsed_sha256": "189f905c4c8d1d6093225c5635db5531c5f69022348aeec24c9c68153e469c3f"
+    },
+    {
+      "cik": "0000922621",
+      "accession": "0001628280-26-078898",
+      "form": "8-K/A",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "a7f8631cf9aca44122dcdd35627316e8fcc76efc9b0d7b780621b3b8a98a74ae",
+      "parsed_sha256": "ef0b9f0c118d24db3f0ce861a610544f0f0fa688b490e2ae56cd93d499d48232"
+    },
+    {
+      "cik": "0000932470",
+      "accession": "0001104659-26-137710",
+      "form": "6-K",
+      "filed": "2026-12-16",
+      "state": "text_only",
+      "raw_sha256": "b3c3bf40f642947eb8b7e3a2884e078305fe644ca26cd8fe8ad8ae1b925bfa57",
+      "parsed_sha256": "c4c9ea820cbdd533f1d37b92594158db3f16397902af6e0c17eed9e6778cbcfc"
+    },
+    {
+      "cik": "0000935419",
+      "accession": "0001628280-26-078905",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "7c02a635ba920230c988a634fdd7a92826ea57e2c4b73a80d4d0fc2cd0c2abc7",
+      "parsed_sha256": "b68ef621f7de5eb2020b79c80cbffc503a013483e06162c680e1927207b65d46"
+    },
+    {
+      "cik": "0000936395",
+      "accession": "0001628280-26-078523",
+      "form": "10-K",
+      "filed": "2026-12-11",
+      "state": "parsed",
+      "raw_sha256": "e4f33ed661638e2d8ac4f0bb7f444fea68d7983ce8d6a8c56b0e5e4ca5083751",
+      "parsed_sha256": "23c2bd933afd65c1c48c404bc498d20ace3aef6a9d8c8e24c78f6de011ef9b8d"
+    },
+    {
+      "cik": "0000940944",
+      "accession": "0000940944-26-000071",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "089a7454ba374531a82ed599a44ef5b543815703e1456ad34bc32f0f247e16b0",
+      "parsed_sha256": "9d5babc4566e4f025db1289811e7eed4baa75a2090f132c69b2ecc1d649a11cf",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0001045742",
+      "accession": "0001437749-26-039854",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "de9d2991e86864edd3e19a8aa2dddb3eee90034f05df383c1f352fb9bad55824",
+      "parsed_sha256": "19f7a4cf20b16359eccf61d73426a8a554a883cf4b4ad596630ca5b144239534"
+    },
+    {
+      "cik": "0001062579",
+      "accession": "0001193125-26-491009",
+      "form": "20-F",
+      "filed": "2026-12-08",
+      "state": "text_only",
+      "raw_sha256": "bf9a3e6328ae78dd5557e48e917b2ee18ee2c87fdbcf291aae618e93f8251b5a",
+      "parsed_sha256": "fbb77a48bb022315d1a2f1cfb84e411eb9a1202a822c74fbd4d55146c2b177f2"
+    },
+    {
+      "cik": "0001124804",
+      "accession": "0001628280-26-079773",
+      "form": "10-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "c1b0936ea0d25d68f436ea3ef5f388d6ecda0cfd61e5df1721266e8855c64974",
+      "parsed_sha256": "26fa46d0293f28fa8c4fba9fabf2c0398d7d983fd563b95f2ebf40cbb490d948"
+    },
+    {
+      "cik": "0001133062",
+      "accession": "0001140361-26-047856",
+      "form": "10-K",
+      "filed": "2026-12-11",
+      "state": "parsed",
+      "raw_sha256": "6fc4bfb2defd4f65f2fbd18ef2afb150fd830c03c619a656690d173915250d9a",
+      "parsed_sha256": "2f4511c1ce5ca36f242985002fac6214523869d4688010db3f022828d51591c5"
+    },
+    {
+      "cik": "0001157075",
+      "accession": "0001683168-26-009537",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "f520f2766d8f49d4b28ec9ae7cc880a16ea30a63e570f75d2a73fcecab5c3897",
+      "parsed_sha256": "c3fd67ad0cfe06575a8a6ed20501c096c7d36d7dc1b549fa4781cec51f0fc8b9"
+    },
+    {
+      "cik": "0001316944",
+      "accession": "0001316944-26-000205",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "832abe4987b7c0f99bfb8ed19fe45d553245df3ce669b751c528c86b6cae3156",
+      "parsed_sha256": "874cac72d7a036b7ddc154282ab100aebbcf23f8dcd477a98fdcf6d47d6cf8bf"
+    },
+    {
+      "cik": "0001329842",
+      "accession": "0001654954-26-010582",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "735b348dacbc5fe7faa0ff64bab27788982d5ffb0a1ff34972d1deaed17526a9",
+      "parsed_sha256": "dbbabcaec0188cd92b4c559fdf7be3a25f9e0dded055ae9c30325385b7a69c45"
+    },
+    {
+      "cik": "0001329842",
+      "accession": "0001654954-26-010585",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "c753924f0ad521ca65844403fdf54afc2150767bba80713cbf2c765c240b02be",
+      "parsed_sha256": "5d431272b370248bff8224404c2bdb197705e9781b9b6f33bf8dde785ecc4441",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0001330399",
+      "accession": "0001330399-26-000182",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "dad44d33485901fd92aa06d8f780ed0db4def5f6febc9ea5e60728b49bbdb937",
+      "parsed_sha256": "ba245fac5309c6b47bfaa8333adf70f8356034370db6ed1877b1d33652c0e1ce"
+    },
+    {
+      "cik": "0001331451",
+      "accession": "0001331451-26-000234",
+      "form": "8-K/A",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "e8f34f82614684c420a97acfb0bdd03c421269e01889c7e56be2b997137d919a",
+      "parsed_sha256": "e7ce7e0e4039e006e61fc40c2a107c339d4089205c3c35ef309ca373e3b9cc8b"
+    },
+    {
+      "cik": "0001331465",
+      "accession": "0001331465-26-000226",
+      "form": "8-K/A",
+      "filed": "2026-12-14",
+      "state": "review",
+      "raw_sha256": "0475c18fb75b852bd5ed30309edb71811034a717e861aa7e7cc128997d4e3a14",
+      "parsed_sha256": "31c9d336f785c2bccf87d9056582cb1a5964c2ac38a964a94c94f8dd616b0e51",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form",
+        "cover period end lacks a matching XBRL context"
+      ]
+    },
+    {
+      "cik": "0001341439",
+      "accession": "0001193125-26-497485",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "a7b8bdc87bdf5927f2ae5e52b15a4a4740f5e5e47e3e035180b552b2049d4699",
+      "parsed_sha256": "78ae9273e61b4ff712c5662582480fb125402e842eff3e8f8ec41e36cf2137c4"
+    },
+    {
+      "cik": "0001357971",
+      "accession": "0001104659-26-136969",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "19865c005fe27429f7273b9be17d02e0a76f934a87d031d26f6eebd702b0ad74",
+      "parsed_sha256": "b54286c674cffbff1ec4e3814542ed50c4adac0252bafe16e9e159b42604c958"
+    },
+    {
+      "cik": "0001397016",
+      "accession": "0001493152-26-056847",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "9235388be7f69de435cf1e4dee559f7011dae865437d32bea1edc33517cdb6b0",
+      "parsed_sha256": "7d5dbd15b955a86299b882d9f9d6d02240dcb982a38847c75fc3e1b6c6a2b87b"
+    },
+    {
+      "cik": "0001401835",
+      "accession": "0001437749-26-039823",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "739363d99ef894ea385f34729375dfa29d26a5a1ec2608cfad4c2d2833e357e2",
+      "parsed_sha256": "a58b9a60043b972112d39e156f76697b214260043e36538988db19b108df4794"
+    },
+    {
+      "cik": "0001415744",
+      "accession": "0001437749-26-039833",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "1d82038e514241e0d9752422197ede12a67dad20b36e2a4f168d874d1a7f9bad",
+      "parsed_sha256": "ea2678957cce2c1277e81f162e6397a88e43a15a59d61d540f9f62895565b881"
+    },
+    {
+      "cik": "0001424657",
+      "accession": "0001213900-26-129658",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "213243a107e0cbd4a3f68072491b0cd27bceab36a610330d29738711dfedf514",
+      "parsed_sha256": "10b08f76bdb56f6a436a55bf65c61488ea1414e24d798f588bb969929240f3cc"
+    },
+    {
+      "cik": "0001424864",
+      "accession": "0001062993-26-006522",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "fbdfafbc8f46bebd8fd36f3b3e322e5d8b46be6ba32d4f3204e93dd4b78da751",
+      "parsed_sha256": "fc0e274d64b4f00892c5303e97487d417e7a0201d0922ee5b94e670d49c7c528"
+    },
+    {
+      "cik": "0001440153",
+      "accession": "0001096906-26-002008",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "bb033d9fa34652d64847288623d8549b807953f9013550049c4bcde3b093649e",
+      "parsed_sha256": "657ef95cfde7b9610863f813b5a458f362340e016bd12f3fa48e75e47f8df4b9"
+    },
+    {
+      "cik": "0001440153",
+      "accession": "0001096906-26-002009",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "671d72ab2b5af9c1ca3b5a34b3cf9e9fed428c1da8d49be0aedfbc7986858b64",
+      "parsed_sha256": "e9497296aaea81d6503385157a575841c0f1a6f933147fdba48ffa7f160e7ff2"
+    },
+    {
+      "cik": "0001440153",
+      "accession": "0001096906-26-002010",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "30cfb29fc32fae7777be108cf8270a1d6acf230af4c0de95757cc1496ab1b211",
+      "parsed_sha256": "82c6ea027fbae05daa23ed361286aaaf6cd169fe55ca813df0926b449664f536"
+    },
+    {
+      "cik": "0001468492",
+      "accession": "0001437749-26-039781",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "595ded210ffc6c23f89efde98652189d7d7ef2cb264339dde76499bd928ed77a",
+      "parsed_sha256": "633349322189ae34b5a4d6139409d8346e9dd731630ad98a94d6ee9c5842e4d8"
+    },
+    {
+      "cik": "0001482541",
+      "accession": "0001482541-26-000094",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "76e20fde174e44367759b04fc9566b87f39ba4234d39a928950773afa685f220",
+      "parsed_sha256": "34478bd895c2b7dc4b60c0ac95e9ab8b3611dd461f5605c74e33525517e5411c"
+    },
+    {
+      "cik": "0001482541",
+      "accession": "0001482541-26-000096",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "2abff1dba014319bd03e64df8a0859db40f3d0ae6d000bbfe92efdd544fad395",
+      "parsed_sha256": "9cbc7dc2c7332916a1bdc6cf99ef7ad3aae342a33ee842a3bd8b50c6321c1945",
+      "issues": [
+        "Item 9.01 present without embedded readable exhibits",
+        "cover amendment flag unclear or inconsistent with form",
+        "index and primary text disagree on item 9.01"
+      ]
+    },
+    {
+      "cik": "0001500435",
+      "accession": "0001628280-26-078897",
+      "form": "8-K/A",
+      "filed": "2026-12-14",
+      "state": "review",
+      "raw_sha256": "6b4accd72243184989a966747c11380bcede9e938ae8760cb17f534c76ec7ec8",
+      "parsed_sha256": "0900982c23ac4736cb39367a75aa832f19a340e4f382960427faeca61716b691",
+      "issues": [
+        "Item 9.01 present without embedded readable exhibits",
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0001505952",
+      "accession": "0001628280-26-079360",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "25aab6b7904b7b72e2f0e3d689837e78c2964ec473463cebaad40139a314aef6",
+      "parsed_sha256": "9144425f1f9fee4de0c51e5143dd59aa576b86d0e901fda536ae525188c4fb1f"
+    },
+    {
+      "cik": "0001531152",
+      "accession": "0001104659-26-136935",
+      "form": "8-K/A",
+      "filed": "2026-12-14",
+      "state": "review",
+      "raw_sha256": "42dff5f6c50d0bca6561a770d7f5d9f93fbc7e0617f3d6969ec31720aed42e1a",
+      "parsed_sha256": "ab86420555977ae0ea5e267e426edda07fe58787e1b701fe0d0bc65eb82cee77",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0001539680",
+      "accession": "0001062993-26-006551",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "3f01dba361d0a77b9bfa3f4c2c413758b6a5d5f8641da02c49923c216cdb0626",
+      "parsed_sha256": "69dc267b15f1fa7b3b11258cf5a9fab3753326eac860356a3d10f023b8228fba"
+    },
+    {
+      "cik": "0001540159",
+      "accession": "0001171843-26-008071",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "c60b745957595c215a50f1452a4057323180775d51fc2319cecf096256f50020",
+      "parsed_sha256": "2bedc28f2726e537875e07566767805f3f66359c7cdd6877ba6fdae6b8443ea4"
+    },
+    {
+      "cik": "0001555017",
+      "accession": "0001555017-26-000019",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "e376197aad889d382b82637139bf76c7bdf7664025699dc44ccc3c5e7998aa4d",
+      "parsed_sha256": "f522f99dac1095a3242383aacd34297c8e6e3ea8bd17858c42b4d46f42355112",
+      "issues": [
+        "cover CIK lacks a matching SEC context",
+        "cover period end lacks a matching XBRL context"
+      ]
+    },
+    {
+      "cik": "0001579157",
+      "accession": "0001193125-26-497604",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "35d667db32e8447a2cf77c16395294f13d05ccdecc98f6749e8d4640e43cdc84",
+      "parsed_sha256": "4fcb5766e4fae37e66ebe9c826c047ea60b851cf1254e780609b661fb60c4a11"
+    },
+    {
+      "cik": "0001605331",
+      "accession": "0001663577-26-000414",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "285c81c460aedb643f1e915f437ef4f57e9d9c5a502c4d9bd60d852585adaea8",
+      "parsed_sha256": "16fa2f49d039cd4fe1fdbe197177fb4b7233fab7334437c846905f777ad5dd90"
+    },
+    {
+      "cik": "0001610820",
+      "accession": "0001493152-26-056857",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "b1cd193044f93a20aaa98b70d386ca12644823b910f437a5855ffa2964af5ed7",
+      "parsed_sha256": "34d42e22b2b6a179fb0512a837b86d6137d3a972e6bf61e83f8813f307e64105"
+    },
+    {
+      "cik": "0001645590",
+      "accession": "0001645590-26-000100",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "ef0008db595ede621375cf42947cf0a1a2ac12c2158cd1209a0a1f7104574b65",
+      "parsed_sha256": "cc8177cac6172f2553587e3a42ec504b84a45eaa0e15b111a157d5a3e6313ed0"
+    },
+    {
+      "cik": "0001656472",
+      "accession": "0001656472-26-000079",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "af874c5255e3401bfef3f1d561205119f0cdb499efb9342a259bd1352273b2e7",
+      "parsed_sha256": "41f525150903fb3440917a6f1c7a3735c9d67bf3661dc8014f244f8243b9b689",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form",
+        "cover period end lacks a matching XBRL context"
+      ]
+    },
+    {
+      "cik": "0001673481",
+      "accession": "0001493152-26-056963",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "c184b1801b6d8afe93e15274f5dd4e675d5ab1bc74b56cd5fec5ff28aeb7663d",
+      "parsed_sha256": "398838f104438d4d80ddc78dd9fcada546e7f4eed388fac20e657321c68f8176"
+    },
+    {
+      "cik": "0001690080",
+      "accession": "0001213900-26-129686",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "ae26f98fe00f58fda41ebbc9aa98fa9eff4c81c18e93b0924c83bbab68fd20c2",
+      "parsed_sha256": "6d3f727ce833f28d2396681e60537a8ce2ee403a8330d5ae0b0f30bbf31a57af"
+    },
+    {
+      "cik": "0001696025",
+      "accession": "0001477932-26-007581",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "7c13571a7860e0bed0f86d4d06cdea7c433fdd0779bba8987ec6c5d84b82a0f0",
+      "parsed_sha256": "3ad053ebd6673756f62c771c8ce080b6e4c3da11d1b530cd4713e1a8fe13a97b"
+    },
+    {
+      "cik": "0001730168",
+      "accession": "0001730168-26-000094",
+      "form": "10-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "666171de1277cd5c38a3a829e9ebe814a8e6fe7b0eabb8eee7d5ae6b204c6b65",
+      "parsed_sha256": "21f805d649dd14e5a557fd2899c000d43793658379095fdd2b3e22d4328f8bc1"
+    },
+    {
+      "cik": "0001739174",
+      "accession": "0001213900-26-129796",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "cd14b9daa753c90b19e00e8265a07e40b775e84a8b8037a1b2a312739afe3921",
+      "parsed_sha256": "cce1c8f05101e703bdc3f0bb29700d2babd5fe0e0720ae07c7d51237f934d945"
+    },
+    {
+      "cik": "0001746129",
+      "accession": "0001140361-26-048179",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "6dd91ccca194b289b610c6b97b0d4cfe2e527d9eb64246aff48da36f68aa901f",
+      "parsed_sha256": "a9f5b6d47bdc1a3eb04676a00f51ddd1f8c867592335731c1da22918d950149c",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0001818550",
+      "accession": "0001477932-26-007532",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "303f8af34531015c51c30c3c432c201a9cc846b00ad44bc3917a755d11d588ca",
+      "parsed_sha256": "7d24350d8b6b39bd6b8f22fc7b5f627471f1a3c0dfa055cd9d9f5ef220036aa3"
+    },
+    {
+      "cik": "0001821806",
+      "accession": "0001193125-26-498520",
+      "form": "10-K",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "db1a92bd226bb5c909d66f2e6caa628b955689d100ceed1f981dfa3c71a719b3",
+      "parsed_sha256": "36cf4c41461b0db11e8128a4e3ab936c07040bf973d53367134116f61c473cf3"
+    },
+    {
+      "cik": "0001872789",
+      "accession": "0001872789-26-000041",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "c445e3441ba6ff6d118c3877d75127cc1f70f2b625f150ed2d6d504ba9002b5a",
+      "parsed_sha256": "ebbadf2caffa8eca783240b864052370261ed1dc0a5f745084e23832894cbe9b"
+    },
+    {
+      "cik": "0001889823",
+      "accession": "0001062993-26-006538",
+      "form": "20-F",
+      "filed": "2026-12-15",
+      "state": "text_only",
+      "raw_sha256": "ae4d64c7334e5946ed6339b74a292263dc156f302ac59664ae441a0aa405dfde",
+      "parsed_sha256": "46c5c06cb0362598d128cfadc4e959932853d4ad773481d85be05f4bba7ec0d3"
+    },
+    {
+      "cik": "0001915657",
+      "accession": "0001628280-26-079365",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "3d80141c48ce4de43369f518b0aab6df964265f6f749f15cbe10e34d17c2e8fc",
+      "parsed_sha256": "3392c6d38b740067017ea9d3dc7ad6e6d09e733ae32952e9e103b5ddc1509de5",
+      "issues": [
+        "cover amendment flag unclear or inconsistent with form"
+      ]
+    },
+    {
+      "cik": "0001933359",
+      "accession": "0001683168-26-009582",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "698e1d7c2831ac01b9ab51e12a8816b48ed1e8a53b2aa557081e633cd52fa005",
+      "parsed_sha256": "4dbfe0341a91b19311fea75e7609b4a86bd3c5ed5b4374fde75307e7fcf03102"
+    },
+    {
+      "cik": "0001935092",
+      "accession": "0001079973-26-001620",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "d3fd7d19bca06b62857707d463396ef649f6faa2e4a1ed72fbba36fbd48d1dc4",
+      "parsed_sha256": "3340b52ab0c10d76a7a81c69a33c4e5cb889c4e85dd2382a9e3992a93697a98c"
+    },
+    {
+      "cik": "0001969475",
+      "accession": "0001493152-26-057026",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "parsed",
+      "raw_sha256": "c4633602ff8fce41cf07c5803dd58698aa0634e28dbad9e6dd41ca241da089f5",
+      "parsed_sha256": "1014f084325ff60fe8213b7d22eef063871481b9079e1a23f710b987b038720e"
+    },
+    {
+      "cik": "0001977102",
+      "accession": "0001193125-26-492598",
+      "form": "20-F",
+      "filed": "2026-12-10",
+      "state": "text_only",
+      "raw_sha256": "9403a409e794b162cb6410e6fc14272bf86054434ce9f01f9d493431d3b0ec25",
+      "parsed_sha256": "49d62b59d8a5786e724477bf4b34968b12c5a4aec0a47fe2e0ddcfc844e1b72d"
+    },
+    {
+      "cik": "0001978528",
+      "accession": "0001493152-26-056886",
+      "form": "8-K/A",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "0ec2c7ca13f4a35b245ba2e7a2acc773c9871043ed8c19dfc002d299807f8598",
+      "parsed_sha256": "d32ce88fb62a6ff8b8316c73b84a6b2e33e7a34d1f38917a4b09a46654ac0558"
+    },
+    {
+      "cik": "0002000775",
+      "accession": "0001829126-26-013504",
+      "form": "8-K/A",
+      "filed": "2026-12-16",
+      "state": "review",
+      "raw_sha256": "be62bf71dc1c65b0532467710cee95083b86818dd018323c4d1b8d4b9a40c385",
+      "parsed_sha256": "a3502b7f4c76837fd93b72ef95fda02b05e0fe7079f19cda97729137ca386494",
+      "issues": [
+        "index and primary text disagree on item 2.01"
+      ]
+    },
+    {
+      "cik": "0002026353",
+      "accession": "0001493152-26-056873",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "5b25b28f4e15eea6658fddbb0c58f2a54756a24c855c21ff132b7ec11a561f5d",
+      "parsed_sha256": "9b4227e2e5f57664a46596cb095e02c8f79564cbb71c2f629bc93e62bfb65b33"
+    },
+    {
+      "cik": "0002030522",
+      "accession": "0001213900-26-129747",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "4ce804d3b773ca94245a2a74730065dd7579005f9c5b1f2ea099c3911525c2a3",
+      "parsed_sha256": "e940f2e67097f7103e778adab61dde733be3df1fc3764f36d4d958e728bb1075"
+    },
+    {
+      "cik": "0002047497",
+      "accession": "0001104659-26-137006",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "a8866c34a87b6c9127cb3dc8daeb436e54777806ab9babc339833351796e07ac",
+      "parsed_sha256": "875c0d586048ac1c55ade708a9a6dfb7e5823aa39cdfcf8d40de06039043d322"
+    },
+    {
+      "cik": "0002074643",
+      "accession": "0001683168-26-009556",
+      "form": "10-Q",
+      "filed": "2026-12-16",
+      "state": "sections",
+      "raw_sha256": "a1597bfab20f491289d6793965f9a887b3bc7bc17ca9e69fd37f7c45537547aa",
+      "parsed_sha256": "7c259ac95a6ad163b8005e9224e8dc7274c5761907040bf1e860eb14369a68c3"
+    },
+    {
+      "cik": "0002091438",
+      "accession": "0002091438-26-000025",
+      "form": "10-K",
+      "filed": "2026-12-14",
+      "state": "parsed",
+      "raw_sha256": "0a0b8de22a68cb2d60a0896b16f1655ef97f24e06a9ecbd4eb513532b6c70c34",
+      "parsed_sha256": "9860554dfd6bc3cc8e2bf605ae672242af72cf3b0c3d3a3af9592a18a150f9ae"
+    },
+    {
+      "cik": "0002091712",
+      "accession": "0001829126-26-013462",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "parsed",
+      "raw_sha256": "3c3e8043b6969499268b5eee5ea01be3cd1c418e8b9ac02b43f30a653ecdbb30",
+      "parsed_sha256": "59162af7ee313c12de75948431f5778a46013a29ba0173015488fb1d856ffb26"
+    },
+    {
+      "cik": "0002107170",
+      "accession": "0002107170-26-000008",
+      "form": "10-K",
+      "filed": "2026-12-15",
+      "state": "review",
+      "raw_sha256": "477ce40e4d69adeb89eb26ef3c49dc3dd47a951710a0f4414af8a8654ea8c5f6",
+      "parsed_sha256": "106b57c0a699fb8136777cca5add3b822b21961558eeacb37a6c34735c651bcd",
+      "issues": [
+        "Item 14 has multiple substantive candidates"
+      ]
+    },
+    {
+      "cik": "0002140859",
+      "accession": "0001193125-26-496310",
+      "form": "10-Q",
+      "filed": "2026-12-15",
+      "state": "sections",
+      "raw_sha256": "d189f15ef5267a672c4e11894e73792b7267fc2a7235ca4bed593a12be27f323",
+      "parsed_sha256": "d0402eb1204a1e88883af329be85818d5f42f2c53fb926df9f85cc70af765fcd"
+    }
+  ]
+}

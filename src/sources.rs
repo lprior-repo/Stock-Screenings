@@ -25,6 +25,7 @@ mod request_pacing;
 mod sec;
 pub mod sec_bulk;
 mod share_basis;
+mod split_audit;
 mod sponsor;
 mod transport;
 mod twelve_data;

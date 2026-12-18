@@ -1,0 +1,836 @@
+//! Bulk discovery independent of the investment universe. A CIK identifies a
+//! registrant, not necessarily an operating company or a tradable security.
+use clap::{Parser, Subcommand};
+use rusqlite::{Connection, params};
+use screener::{
+    model::{sha256, validate_date},
+    sources::sec_bulk::download_sec_archive_to_file,
+};
+use serde::Deserialize;
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, File},
+    io::{BufReader, Read},
+    path::{Path, PathBuf},
+};
+use zip::ZipArchive;
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Parser)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+#[derive(Subcommand)]
+enum Command {
+    /// Emit current unambiguous SEC symbols as watchlist-sized CSV lines.
+    Batches {
+        db: PathBuf,
+        #[arg(long,default_value_t=25,value_parser=clap::value_parser!(u8).range(1..=25))]
+        size: u8,
+    },
+    /// Check every saved raw object, derived object, and queue association.
+    Verify {
+        db: PathBuf,
+        output: PathBuf,
+    },
+    /// Download the two official archives. Requires SEC_USER_AGENT.
+    Download {
+        dir: PathBuf,
+    },
+    /// Index every registrant and queue filings by inclusive filing dates.
+    Index {
+        #[arg(long)]
+        submissions: PathBuf,
+        #[arg(long)]
+        facts: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        since: String,
+        #[arg(long)]
+        through: String,
+        #[arg(long)]
+        all_forms: bool,
+    },
+    Stats {
+        db: PathBuf,
+    },
+    /// Extract a validated Companyfacts member from the indexed archive.
+    Facts {
+        db: PathBuf,
+        archive: PathBuf,
+        cik: String,
+        output: PathBuf,
+    },
+    /// Resume a bounded batch. Use a single worker per archive.
+    Fetch {
+        db: PathBuf,
+        output: PathBuf,
+        #[arg(long, default_value = "policy.toml")]
+        policy: PathBuf,
+        #[arg(long)]
+        cik: Option<String>,
+        #[arg(long)]
+        ticker: Option<String>,
+        #[arg(long)]
+        form: Option<String>,
+        #[arg(long,default_value_t=25,value_parser=clap::value_parser!(u32).range(1..=10000))]
+        limit: u32,
+        #[arg(long)]
+        retry: bool,
+    },
+}
+
+fn main() -> Result<()> {
+    match Args::parse().command {
+        Command::Batches { db, size } => {
+            let db = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let mut stmt=db.prepare("select ticker from symbols group by ticker having count(distinct cik)=1 order by ticker")?;
+            let tickers = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let (valid, excluded): (Vec<_>, Vec<_>) = tickers.into_iter().partition(|t| {
+                !t.is_empty()
+                    && t.len() <= 12
+                    && t.starts_with(|c: char| c.is_ascii_uppercase())
+                    && t.bytes().all(|b| {
+                        b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-' || b == b'.'
+                    })
+            });
+            let total: i64 =
+                db.query_row("select count(distinct ticker) from symbols", [], |r| {
+                    r.get(0)
+                })?;
+            eprintln!(
+                "{} symbols, {} malformed, {} ambiguous",
+                valid.len(),
+                excluded.len(),
+                usize::try_from(total)?
+                    .saturating_sub(valid.len())
+                    .saturating_sub(excluded.len())
+            );
+            for batch in valid.chunks(usize::from(size)) {
+                println!("{}", batch.join(","));
+            }
+            Ok(())
+        }
+        Command::Verify { db, output } => {
+            let db = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            verify(&db, &output)
+        }
+
+        Command::Download { dir } => {
+            let contact = std::env::var("SEC_USER_AGENT")?;
+            fs::create_dir_all(&dir)?;
+            for (prefix, name) in [
+                ("bulkdata", "submissions.zip"),
+                ("xbrl", "companyfacts.zip"),
+            ] {
+                let dest = dir.join(name);
+                if dest.exists() {
+                    return Err("choose a fresh download directory".into());
+                }
+                let result = download_sec_archive_to_file(
+                    &format!("https://www.sec.gov/Archives/edgar/daily-index/{prefix}/{name}"),
+                    &dest,
+                    &contact,
+                )?;
+                println!("{name} {}", result.sha256);
+            }
+            Ok(())
+        }
+        Command::Index {
+            submissions,
+            facts,
+            db,
+            since,
+            through,
+            all_forms,
+        } => index(&db, &submissions, &facts, &since, &through, all_forms),
+        Command::Stats { db } => stats(&Connection::open_with_flags(
+            db,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?),
+        Command::Facts {
+            db,
+            archive,
+            cik,
+            output,
+        } => {
+            let db = Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let (member,hash):(String,String)=db.query_row("select member,json_extract(config,'$.facts_sha256') from facts,snapshot where cik=?",[&cik],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            if digest(&archive)? != hash {
+                return Err("wrong facts archive".into());
+            }
+            let mut zip = ZipArchive::new(BufReader::new(File::open(archive)?))?;
+            let bytes = read_member(zip.by_name(&member)?)?;
+            let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
+            if doc.get("cik").and_then(serde_json::Value::as_u64) != Some(cik.parse()?)
+                || !doc.get("facts").is_some_and(serde_json::Value::is_object)
+            {
+                return Err("wrong facts identity".into());
+            }
+            println!("{}", persist(&output, &bytes)?);
+            Ok(())
+        }
+        Command::Fetch {
+            db,
+            output,
+            policy,
+            cik,
+            ticker,
+            form,
+            limit,
+            retry,
+        } => {
+            let conn =
+                Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+            let mut client =
+                screener::sources::SecDocumentFetcher::live(&screener::policy::load(&policy)?.0);
+            let mut stmt=conn.prepare("select cik,accession,form,primary_doc,items,raw_hash from jobs where state=? and (?2 is null or cik=?2) and (?3 is null or cik in (select cik from symbols where ticker=?3)) and (?4 is null or form=?4) order by filed desc,cik,accession limit ?5")?;
+            let state = if retry { "failed" } else { "pending" };
+            let jobs = stmt
+                .query_map(params![state, cik, ticker, form, limit], |r| {
+                    Ok(Job {
+                        cik: r.get(0)?,
+                        acc: r.get(1)?,
+                        form: r.get(2)?,
+                        doc: r.get(3)?,
+                        items: r.get(4)?,
+                        hash: r.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut failed = 0usize;
+            for mut job in jobs {
+                let result = process(&mut client, &output, &mut job);
+                let (status, parsed, reason) = match result {
+                    Ok((label, hash)) => (label, Some(hash), None),
+                    Err(e) => {
+                        failed = failed.saturating_add(1);
+                        ("failed", None, Some(e.to_string()))
+                    }
+                };
+                conn.execute("update jobs set state=?,raw_hash=?,parsed_hash=?,reason=? where cik=? and accession=?",params![status,job.hash,parsed,reason,job.cik,job.acc])?;
+                println!("{} {} {} {status}", job.cik, job.acc, job.form);
+            }
+            if failed > 0 {
+                return Err(format!("{failed} failed: see jobs.reason").into());
+            }
+            Ok(())
+        }
+    }
+}
+
+fn digest(path: &Path) -> Result<String> {
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut File::open(path)?, &mut hasher)?;
+    Ok(format!("{:x}", hasher.finalize()))
+}
+
+fn stats(db: &Connection) -> Result<()> {
+    for (label, sql) in [
+        ("registrants", "select count(*) from issuers"),
+        ("with_ticker", "select count(distinct cik) from symbols"),
+        ("fact_files", "select count(*) from facts"),
+        (
+            "linked_facts",
+            "select count(*) from facts join issuers using(cik)",
+        ),
+        ("queued_filings", "select count(*) from jobs"),
+        ("filers_in_queue", "select count(distinct cik) from jobs"),
+        ("distinct_forms", "select count(distinct form) from jobs"),
+        (
+            "orphan_jobs",
+            "select count(*) from jobs left join issuers using(cik) where issuers.cik is null",
+        ),
+        ("rejected", "select count(*) from rejected"),
+    ] {
+        let count: i64 = db.query_row(sql, [], |r| r.get(0))?;
+        println!("{label} {count}");
+    }
+    for row in db
+        .prepare("select state,count(*) from jobs group by state")?
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
+    {
+        let (s, n) = row?;
+        println!("{s} {n}");
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Rows {
+    accession_number: Vec<String>,
+    form: Vec<String>,
+    filing_date: Vec<String>,
+    primary_document: Vec<String>,
+    items: Vec<String>,
+}
+#[derive(Deserialize)]
+struct Filings {
+    recent: Rows,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Header {
+    cik: String,
+    name: String,
+    sic: Option<String>,
+    entity_type: Option<String>,
+    state_of_incorporation: Option<String>,
+    tickers: Vec<String>,
+    exchanges: Vec<Option<String>>,
+    filings: Filings,
+}
+fn wanted(form: &str) -> bool {
+    matches!(
+        form.strip_suffix("/A").unwrap_or(form),
+        "10-K"
+            | "10-KT"
+            | "8-K"
+            | "10-Q"
+            | "10-QT"
+            | "20-F"
+            | "40-F"
+            | "6-K"
+            | "DEF 14A"
+            | "DEFA14A"
+            | "NT 10-K"
+            | "NT 10-Q"
+            | "S-1"
+            | "S-3"
+            | "424B5"
+            | "N-CSR"
+    )
+}
+fn identity(name: &str) -> Result<(&str, bool)> {
+    let body = name
+        .strip_prefix("CIK")
+        .and_then(|n| n.strip_suffix(".json"))
+        .ok_or("bad SEC filename")?;
+    let (cik, part) = body
+        .split_once("-submissions-")
+        .map_or((body, None), |(a, b)| (a, Some(b)));
+    if cik.len() != 10
+        || !cik.bytes().all(|b| b.is_ascii_digit())
+        || part.is_some_and(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err("invalid member".into());
+    }
+    Ok((cik, part.is_some()))
+}
+fn valid_accession(acc: &str) -> bool {
+    acc.len() == 20
+        && acc.bytes().enumerate().all(|(i, b)| {
+            if matches!(i, 10 | 13) {
+                b == b'-'
+            } else {
+                b.is_ascii_digit()
+            }
+        })
+}
+fn add_member(
+    db: &Connection,
+    name: &str,
+    bytes: &[u8],
+    since: &str,
+    through: &str,
+    all: bool,
+) -> Result<()> {
+    let (cik, history) = identity(name)?;
+    let rows = if history {
+        serde_json::from_slice::<Rows>(bytes)?
+    } else {
+        let h: Header = serde_json::from_slice(bytes)?;
+        if h.cik != cik {
+            return Err("issuer CIK mismatch".into());
+        }
+        db.prepare_cached("insert into issuers values (?,?,?,?,?)")?
+            .execute(params![
+                cik,
+                h.name,
+                h.sic,
+                h.entity_type,
+                h.state_of_incorporation
+            ])?;
+        for (i, ticker) in h.tickers.iter().enumerate() {
+            db.prepare_cached("insert into symbols values (?,?,?)")?
+                .execute(params![
+                    cik,
+                    ticker,
+                    h.exchanges.get(i).and_then(Option::as_deref)
+                ])?;
+        }
+        h.filings.recent
+    };
+    let n = rows.form.len();
+    if [
+        rows.accession_number.len(),
+        rows.filing_date.len(),
+        rows.primary_document.len(),
+        rows.items.len(),
+    ]
+    .iter()
+    .any(|l| *l != n)
+    {
+        return Err("unaligned SEC columns".into());
+    }
+    let mut insert = db.prepare_cached(
+        "insert into jobs(cik,accession,form,filed,primary_doc,items) values(?,?,?,?,?,?)",
+    )?;
+    for ((((form, acc), date), doc), items) in rows
+        .form
+        .iter()
+        .zip(rows.accession_number)
+        .zip(rows.filing_date)
+        .zip(rows.primary_document)
+        .zip(rows.items)
+    {
+        if !all && !wanted(form) {
+            continue;
+        }
+        validate_date(&date)?;
+        if date.as_str() < since || date.as_str() > through {
+            continue;
+        }
+        if !valid_accession(&acc) || form.is_empty() {
+            return Err("invalid filing identity".into());
+        }
+        insert.execute(params![cik, acc, form, date, doc, items])?;
+    }
+    Ok(())
+}
+fn read_member(reader: impl Read) -> Result<Vec<u8>> {
+    const LIMIT: u64 = 64 * 1024 * 1024;
+    let mut data = Vec::new();
+    reader
+        .take(LIMIT.saturating_add(1))
+        .read_to_end(&mut data)?;
+    if u64::try_from(data.len())? > LIMIT {
+        return Err("member too large".into());
+    }
+    Ok(data)
+}
+fn index(
+    path: &Path,
+    sub: &Path,
+    facts: &Path,
+    since: &str,
+    through: &str,
+    all: bool,
+) -> Result<()> {
+    validate_date(since)?;
+    validate_date(through)?;
+    if since > through {
+        return Err("reversed range".into());
+    }
+    let config = json!({"since":since,"through":through,"all_forms":all,"submissions_sha256":digest(sub)?,"facts_sha256":digest(facts)?});
+    println!("{config}");
+    File::create_new(path)?;
+    let mut db = Connection::open(path)?;
+    let mut tx = db.transaction()?;
+    tx.execute_batch("create table snapshot(config text);
+ create table issuers(cik text primary key,name text,sic text,entity_type text,incorporated text) without rowid;
+ create table symbols(cik text,ticker text,exchange text);
+ create table facts(cik text primary key,member text) without rowid;
+ create table rejected(member text,reason text);
+ create table jobs(cik text,accession text,form text,filed text,primary_doc text,items text,state text default 'pending',raw_hash text,parsed_hash text,reason text,primary key(cik,accession)) without rowid;")?;
+    tx.execute("insert into snapshot values(?)", [config.to_string()])?;
+    let mut zip = ZipArchive::new(BufReader::new(File::open(facts)?))?;
+    if zip.is_empty() || zip.len() > 2_000_000 {
+        return Err("unexpected facts inventory size".into());
+    }
+    for i in 0..zip.len() {
+        let file = zip.by_index(i)?;
+        let (cik, part) = identity(file.name())?;
+        if part {
+            return Err("unexpected facts member".into());
+        }
+        tx.prepare_cached("insert into facts values(?,?)")?
+            .execute(params![cik, file.name()])?;
+    }
+    let mut subs = ZipArchive::new(BufReader::new(File::open(sub)?))?;
+    if subs.is_empty() || subs.len() > 2_000_000 {
+        return Err("unexpected submission inventory size".into());
+    }
+    for i in 0..subs.len() {
+        let file = subs.by_index(i)?;
+        let name = file.name().to_string();
+        let bytes = read_member(file)?;
+        if name == "placeholder.txt" && bytes == b"Placeholder file" {
+            continue;
+        }
+        let save = tx.savepoint()?;
+        if let Err(e) = add_member(&save, &name, &bytes, since, through, all) {
+            drop(save);
+            if e.is::<rusqlite::Error>() {
+                return Err(e);
+            }
+            tx.execute(
+                "insert into rejected values(?,?)",
+                params![name, e.to_string()],
+            )?;
+        } else {
+            save.commit()?;
+        }
+        if i.checked_rem(100000) == Some(0) {
+            eprintln!("{i}/{}", subs.len());
+        }
+    }
+    tx.execute_batch("create index queue on jobs(state,filed desc,cik,accession);create index tickers on symbols(ticker,cik);")?;
+    if !tx.query_row("select exists(select 1 from issuers)", [], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Err("no issuer records".into());
+    }
+    tx.commit()?;
+    stats(&db)?;
+    if db.query_row("select exists(select 1 from rejected)", [], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Err("incomplete index: inspect rejected table".into());
+    }
+    Ok(())
+}
+
+struct Job {
+    cik: String,
+    acc: String,
+    form: String,
+    doc: String,
+    items: String,
+    hash: Option<String>,
+}
+fn persist(dir: &Path, bytes: &[u8]) -> Result<String> {
+    use std::io::Write;
+    fs::create_dir_all(dir)?;
+    let hash = sha256(bytes);
+    let path = dir.join(&hash);
+    if path.exists() {
+        if digest(&path)? != hash {
+            return Err("corrupt stored object".into());
+        }
+    } else {
+        let tmp = dir.join(format!(".{hash}.{}", std::process::id()));
+        let mut f = File::create_new(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(tmp, path)?;
+    }
+    Ok(hash)
+}
+
+fn process(
+    client: &mut screener::sources::SecDocumentFetcher,
+    dir: &Path,
+    job: &mut Job,
+) -> Result<(&'static str, String)> {
+    use screener::dossier::{filing, ixbrl, sections};
+    let current = job.form.starts_with("8-K") && filing::supported(&job.form);
+    let quarterly = matches!(job.form.trim_end_matches("/A"), "10-Q" | "10-QT");
+    let bytes = if let Some(h) = &job.hash {
+        screener::model::validate_hash(h)?;
+        let raw = read_member(File::open(dir.join(h))?)?;
+        if sha256(&raw) != *h {
+            return Err("raw digest mismatch".into());
+        }
+        raw
+    } else {
+        let raw = if current {
+            match client.complete_submission(&job.cik, &job.acc) {
+                Ok(raw) => raw,
+                Err(screener::error::Error::Source(message))
+                    if message.contains("(response_too_large)") =>
+                {
+                    client.document(&job.cik, &job.acc, &job.doc, false)?
+                }
+                Err(e) => return Err(e.into()),
+            }
+        } else {
+            client.document(&job.cik, &job.acc, &job.doc, quarterly)?
+        };
+        job.hash = Some(persist(dir, &raw)?);
+        raw
+    };
+    let (state, data) = if filing::supported(&job.form) {
+        let mut f = filing::parse(
+            &bytes,
+            Some(&job.form),
+            Some(&job.cik),
+            current.then_some(job.items.as_str()),
+        )?;
+        if current && f.accession.is_none() && !bytes.windows(10).any(|w| w == b"<DOCUMENT>") {
+            f.issues.insert("Complete submission unavailable. Only the primary and separately indexed text exhibits were processed. Review all remaining attachments.".into());
+            let separate = separate_exhibits(client, dir, job)?;
+            let mut report = serde_json::to_value(f)?;
+            report
+                .as_object_mut()
+                .ok_or("invalid filing")?
+                .insert("separate_exhibits".into(), separate);
+            return Ok(("review", persist(dir, &serde_json::to_vec(&report)?)?));
+        }
+        if current
+            && (f.accession.as_ref() != Some(&job.acc)
+                || f.filename.as_ref() != Some(&job.doc)
+                || job.items.is_empty())
+        {
+            f.issues
+                .insert("missing items or inconsistent SEC primary identity".into());
+        }
+        (
+            if f.issues.is_empty() {
+                "parsed"
+            } else {
+                "review"
+            },
+            serde_json::to_vec(&f)?,
+        )
+    } else {
+        if bytes.starts_with(b"%PDF") || bytes.contains(&0) {
+            return Err("unsupported binary primary".into());
+        }
+        let text = std::str::from_utf8(&bytes)?;
+        let (lines, links) = sections::render_document(text)?;
+        if lines.is_empty() {
+            return Err("empty document".into());
+        }
+        let parts = if quarterly {
+            sections::extract_sections(&bytes, sections::SectionForm::TenQ)?
+        } else {
+            Vec::new()
+        };
+        let (inline, warning) = match ixbrl::parse_ixbrl(&bytes) {
+            Ok(i) if !i.truncated => (Some(i), None),
+            Ok(i) => (Some(i), Some("truncated inline facts".to_string())),
+            Err(e) => (None, Some(e.to_string())),
+        };
+        let label = if warning.is_some() || quarterly && parts.is_empty() {
+            "review"
+        } else if quarterly {
+            "sections"
+        } else {
+            "text_only"
+        };
+        (
+            label,
+            serde_json::to_vec(
+                &json!({"form":job.form,"sha256":job.hash,"lines":lines,"links":links,"sections":parts,"inline_xbrl":inline,"warning":warning}),
+            )?,
+        )
+    };
+    Ok((state, persist(dir, &data)?))
+}
+
+fn separate_exhibits(
+    client: &mut screener::sources::SecDocumentFetcher,
+    dir: &Path,
+    job: &Job,
+) -> Result<serde_json::Value> {
+    use serde_json::Value;
+    let detail = client.document(
+        &job.cik,
+        &job.acc,
+        &format!("{}-index.json", job.acc),
+        false,
+    )?;
+    let index: Value = serde_json::from_slice(&detail)?;
+    for (path, want) in [
+        ("/filersInfo/filers/0/cik", job.cik.as_str()),
+        ("/filingInfo/accno", &job.acc),
+        ("/filingInfo/type", &job.form),
+        ("/filingInfo/withdrawn-flag", "N"),
+        ("/filingDocs/format-files/files/0/doc", &job.doc),
+    ] {
+        if index.pointer(path).and_then(Value::as_str) != Some(want) {
+            return Err("unmatched SEC document inventory".into());
+        }
+    }
+    let mut exhibits = Vec::new();
+    let mut budget = screener::model::MAX_PAYLOAD_BYTES;
+    let rows = index
+        .pointer("/filingDocs/format-files/files")
+        .and_then(Value::as_array)
+        .ok_or("no document index")?;
+    for row in rows {
+        let Some(kind) = row
+            .get("type")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("EX-"))
+        else {
+            continue;
+        };
+        let name = row
+            .get("doc")
+            .and_then(Value::as_str)
+            .ok_or("no document name")?;
+        if !matches!(name.rsplit('.').next(), Some("htm" | "html" | "txt")) || exhibits.len() >= 32
+        {
+            continue;
+        }
+        let data = client.document(&job.cik, &job.acc, name, false)?;
+        budget = budget
+            .checked_sub(u64::try_from(data.len())?)
+            .ok_or("supplemental exhibits size limit")?;
+        let (lines, links) =
+            screener::dossier::sections::render_document(std::str::from_utf8(&data)?)?;
+        exhibits.push(json!({"kind":kind,"filename":name,"sha256":persist(dir,&data)?,"lines":lines,"links":links}));
+    }
+    Ok(
+        json!({"index_sha256":persist(dir,&detail)?,"format_rows":rows.len(),"text_exhibits":exhibits}),
+    )
+}
+
+fn verify(db: &Connection, dir: &Path) -> Result<()> {
+    let mut stmt = db.prepare(
+        "select accession,form,state,raw_hash,parsed_hash from jobs where state<>'pending'",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut checked = 0usize;
+    let mut failed = 0usize;
+    while let Some(row) = rows.next()? {
+        let acc: String = row.get(0)?;
+        let form: String = row.get(1)?;
+        let state: String = row.get(2)?;
+        let raw: Option<String> = row.get(3)?;
+        let parsed: Option<String> = row.get(4)?;
+        if let Some(h) = &raw {
+            screener::model::validate_hash(h)?;
+            if digest(&dir.join(h))? != *h {
+                return Err(format!("raw object mismatch for {acc}").into());
+            }
+        }
+        if state == "failed" {
+            failed = failed.saturating_add(1);
+            continue;
+        }
+        let h = parsed.ok_or("missing parsed object")?;
+        screener::model::validate_hash(&h)?;
+        let path = dir.join(&h);
+        if digest(&path)? != h {
+            return Err(format!("parsed object mismatch for {acc}").into());
+        }
+        let obj: serde_json::Value = serde_json::from_reader(BufReader::new(File::open(path)?))?;
+        if let Some(extra) = obj.get("separate_exhibits") {
+            let hashes = extra
+                .pointer("/text_exhibits")
+                .and_then(serde_json::Value::as_array)
+                .ok_or("invalid exhibit list")?
+                .iter()
+                .map(|x| x.get("sha256"))
+                .chain(std::iter::once(extra.get("index_sha256")));
+            for h in hashes {
+                let hash = h
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or("missing exhibit hash")?;
+                screener::model::validate_hash(hash)?;
+                if digest(&dir.join(hash))? != hash {
+                    return Err("changed exhibit or index".into());
+                }
+            }
+        }
+        let field = |name: &str| obj.get(name).and_then(serde_json::Value::as_str);
+        if raw.is_none()
+            || field("sha256") != raw.as_deref()
+            || field("form") != Some(form.as_str())
+            || (form.starts_with("8-K")
+                && state == "parsed"
+                && field("accession") != Some(acc.as_str()))
+        {
+            return Err(format!("association mismatch for {acc}").into());
+        }
+        checked = checked.saturating_add(1);
+    }
+    println!("verified {checked}, failed jobs {failed}");
+    if failed > 0 {
+        return Err("unresolved failed jobs".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    fn archive(path: &Path, files: &[(&str, serde_json::Value)]) -> Result<()> {
+        let mut z = zip::ZipWriter::new(File::create_new(path)?);
+        for (name, body) in files {
+            z.start_file(*name, zip::write::SimpleFileOptions::default())?;
+            z.write_all(&serde_json::to_vec(body)?)?;
+        }
+        z.finish()?;
+        Ok(())
+    }
+    #[test]
+    fn historical_members_and_cik_only_issuers_survive() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = tmp.path();
+        let sub = dir.join("sub");
+        let facts = dir.join("facts");
+        let path = dir.join("db");
+        let history = json!({"accessionNumber":["0000000001-25-000001"],"filingDate":["2025-01-02"],"form":["8-K/A"],"primaryDocument":["a.htm"],"items":["5.02"]});
+        let empty =
+            json!({"accessionNumber":[],"filingDate":[],"form":[],"primaryDocument":[],"items":[]});
+        archive(
+            &sub,
+            &[
+                ("CIK0000000001-submissions-001.json", history),
+                (
+                    "CIK0000000001.json",
+                    json!({"cik":"0000000001","name":"issuer","tickers":[],"exchanges":[],"filings":{"recent":empty}}),
+                ),
+                (
+                    "CIK0000000002.json",
+                    json!({"cik":"0000000002","name":"unknown exchange","tickers":["ABC"],"exchanges":[null],"filings":{"recent":empty}}),
+                ),
+            ],
+        )?;
+        archive(
+            &facts,
+            &[("CIK0000000001.json", json!({"cik":1,"facts":{}}))],
+        )?;
+        index(&path, &sub, &facts, "2025-01-02", "2025-01-02", false)?;
+        let db = Connection::open(path)?;
+        assert_eq!(
+            db.query_row("select count(*) from issuers", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        assert_eq!(
+            db.query_row(
+                "select count(*) from jobs join issuers using(cik)",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            1
+        );
+        assert!(add_member(&db,"CIK0000000001-submissions-002.json",br#"{"form":["8-K"],"accessionNumber":[],"filingDate":[],"primaryDocument":[],"items":[]}"#,"2025-01-01","2026-01-01",false).is_err());
+        let raw = persist(dir, b"example")?;
+        let parsed = persist(
+            dir,
+            &serde_json::to_vec(
+                &json!({"form":"8-K/A","accession":"0000000001-25-000001","sha256":raw}),
+            )?,
+        )?;
+        db.execute(
+            "update jobs set state='parsed',raw_hash=?,parsed_hash=?",
+            params![raw, parsed],
+        )?;
+        verify(&db, dir)?;
+        fs::write(dir.join(raw), b"changed")?;
+        assert!(verify(&db, dir).is_err());
+        Ok(())
+    }
+    #[test]
+    fn invalid_file_and_accession_names_fail() {
+        assert!(identity("../CIK0000000001.json").is_err());
+        assert!(identity("CIK0000000001-submissions-X.json").is_err());
+        assert!(!valid_accession("0000000001-250-00001"));
+        assert!(!valid_accession("0000000001-25-00/001"));
+        assert!(wanted("20-F/A"));
+        assert!(!wanted("4"));
+    }
+}

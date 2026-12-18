@@ -2,6 +2,10 @@
 
 Start with the [investment framework](docs/FRAMEWORK.txt). The Rust CLI archives inputs, calculates screening metrics and records missing evidence. A price discrepancy, a filing gap and a negative investment judgment mean different things.
 
+## Find filings across EDGAR
+
+Use the [national filing inventory](docs/national-filings.md) to download and index the SEC bulk archives, fetch documents in resumable batches, verify saved objects and export watchlists. The [filing review](docs/case-resolution.md) tracks the 23 previous warnings individually. The December 16 sample still has two blocking filings.
+
 ## Screen a watchlist in one command
 
 From the repository root, use the [pinned Rust toolchain](rust-toolchain.toml) and a new output directory.
@@ -17,7 +21,7 @@ Open **out/review/report.md**. Each ticker links to the exact checks that affect
 - With `FMP_API_KEY`, the watchlist requests profiles, statements, raw-basis closes and split events. A declined long statement request (HTTP 402) gets one attempt at a five-period series. Both requests are recorded. The seven-year minimum stays in effect. With Company Facts available, the live screen derives SEC financials while retaining the separate provider history.
 - Without FMP, or with `--free-sec`, the workflow uses the SEC route and optional Alpaca credentials. Both routes request macro data. Public checks use Nasdaq, FRED, Treasury and BLS. Extra market providers are opt-in and may have account or plan restrictions. Try `--provider twelve-data,eodhd --demo` on AAPL alone, or supply existing `--receipt` IDs for the matching ticker and date.
 - Alpaca uses the market-data API for raw SIP closes, historical bars and corporate actions. Set `APCA_API_KEY_ID` and `APCA_API_SECRET_KEY` in the environment or a private, Git-ignored `keys.env` in the working directory. Use one assignment per line without trailing backslashes. On Linux, restrict the file to its owner with `chmod 600 keys.env`. The screener makes no trading requests.
-- For a historical session, the requested date is inclusive. A weekend or exchange holiday rolls back to the last trading session. The screener excludes the capture day in New York to avoid partial prices. It keeps a stale quote’s actual date and withholds exact-date agreement. Returned split events alone cannot establish complete split history.
+- For a historical session, the requested date is inclusive. A weekend or exchange holiday rolls back to the last trading session. The screener excludes the capture day in New York to avoid partial prices. It keeps a stale quote’s actual date and withholds exact-date agreement. The free watchlist route [checks split evidence](docs/national-filings.md#split-evidence) using split events, raw and adjusted SIP bars, Yahoo Finance daily observations and available SEC conversion ratios. An event list alone cannot establish complete split history.
 - For each issuer, the live watchlist requests indexed annual and proxy material, the latest applicable quarterly report and up to 12 recent 8-K or 8-K/A submissions in the trailing 365-day window. Additional indexed reports left uncaptured are visible gaps. Latest annual amendments stay separate. Source coverage varies by issuer.
 - To capture only, use `refresh --ticker AAPL,MSFT --as-of "$DATE"`. To evaluate an existing snapshot, use `screen --snapshot "$SNAPSHOT" --offline --output-dir out/archive-review`. Offline mode skips new public comparisons and leaves live watchlist decisions blocked. It is required for fixtures and snapshots over 25 securities. For the original live checks use `replay --run "$RUN" --output reproduced.json`.
 

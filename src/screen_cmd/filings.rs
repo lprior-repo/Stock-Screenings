@@ -235,6 +235,7 @@ pub(super) fn review(
                 directory: lookup(&Dataset::SecFilingDirectory, "index.json"),
                 bundle: lookup(&Dataset::SecFilingBundle, &format!("{}.zip", f.accession)),
             };
+            let original_issues = report.issues.clone();
             let verification = evidence.check(store, f, cik, &mut report, &bytes, full)?;
             if !report.issues.is_empty() {
                 let counts = if current {
@@ -248,12 +249,30 @@ pub(super) fn review(
                     f.form, f.accession
                 ));
             }
+            let original = cited_original(&issuer.filings, f, &report);
+            let mut graphics = Vec::new();
+            if report
+                .issues
+                .iter()
+                .any(|s| s.ends_with("exhibit text unavailable"))
+            {
+                for (name, image) in corroboration::images(&bytes) {
+                    let hash = model::sha256(&image);
+                    let folder = dir.join("graphics");
+                    fs::create_dir_all(&folder)?;
+                    if written.insert(hash.clone()) {
+                        super::super::write_atomic(&folder.join(format!("{hash}.jpg")), &image)?;
+                    }
+                    graphics
+                        .push(json!({"filename":name,"sha256":hash,"status":"unverified_graphic"}));
+                }
+            }
             let bytes = serde_json::to_vec_pretty(&report)?;
             let hash = model::sha256(&bytes);
             if written.insert(hash.clone()) {
                 super::super::write_atomic(&dir.join(format!("{hash}.json")), &bytes)?;
             }
-            review.documents.push(json!({"filing":f,"source":payload,"corroboration":verification,"parsed_sha256":hash,
+            review.documents.push(json!({"filing":f,"source":payload,"cited_original":original,"review_images":graphics,"original_issues":original_issues,"corroboration":verification,"parsed_sha256":hash,
                 "items":report.items.iter().map(|i|&i.item).collect::<Vec<_>>(),"alerts":report.alerts,"issues":report.issues,
                 "inline_facts":report.inline_xbrl.as_ref().map(|d|d.facts.len()),"attachments":report.attachments.len()}));
         }
@@ -292,4 +311,43 @@ mod tests {
         );
         assert_eq!(review.blockers.len(), 2);
     }
+}
+
+/// Resolve only a unique indexed same-issuer original explicitly cited by
+/// filing date. Keep an inconsistent XBRL amendment flag as a blocking issue.
+fn cited_original<'a>(
+    filings: &'a [model::FilingEvidence],
+    f: &model::FilingEvidence,
+    report: &filing::Filing,
+) -> Option<&'a str> {
+    if f.form != "8-K/A"
+        || f.report_date.is_none()
+        || f.items.as_deref().is_none_or(str::is_empty)
+        || !report.amendment
+    {
+        return None;
+    }
+    let fmt = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]").ok()?;
+    let mut originals = filings.iter().filter(|orig| {
+        if orig.form != "8-K"
+            || orig.filing_date >= f.filing_date
+            || orig.report_date != f.report_date
+            || orig.items != f.items
+        {
+            return false;
+        }
+        let Ok(d) = time::Date::parse(&orig.filing_date, &fmt) else {
+            return false;
+        };
+        let citation = format!("Form 8-K filed on {} {}, {}", d.month(), d.day(), d.year());
+        report
+            .lines
+            .iter()
+            .any(|s| s.contains(&citation) && s.contains("Original Form 8-K"))
+    });
+    let original = originals.next()?;
+    originals
+        .next()
+        .is_none()
+        .then_some(original.accession.as_str())
 }

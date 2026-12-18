@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 const SESSIONS: &str = include_str!("../data-sources/xnys-sessions.txt");
 
-fn sessions() -> &'static [&'static str] {
+pub(crate) fn sessions() -> &'static [&'static str] {
     static INDEX: OnceLock<Vec<&'static str>> = OnceLock::new();
     INDEX.get_or_init(|| SESSIONS.lines().collect())
 }

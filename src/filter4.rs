@@ -1475,6 +1475,17 @@ fn verified_split_factor(
     if basis == quote {
         return Ok(Decimal::ONE);
     }
+    if let Some(c) = &security.split_history_coverage
+        && c.source.starts_with("checked:")
+        && (!c.complete
+            || c.from_date.as_deref().is_none_or(|first| first > basis)
+            || c.through_date.as_str() < quote)
+    {
+        return Err(c
+            .limitation
+            .clone()
+            .unwrap_or_else(|| "share basis outside checked split interval".into()));
+    }
     let certified = security
         .split_history_coverage
         .as_ref()

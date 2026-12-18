@@ -2135,6 +2135,15 @@ fn adjusted_shares_with_basis(
     {
         return Ok(None);
     }
+    if let Some(c) = &security.split_history_coverage
+        && c.source.starts_with("checked:")
+        && (!c.complete
+            || c.from_date.as_deref().is_none_or(|d| d > basis_date)
+            || c.through_date.as_str() < price_basis_date
+            || basis_date > price_basis_date)
+    {
+        return Ok(None);
+    }
     if claim_multiplier <= Decimal::ZERO {
         return Ok(None);
     }
