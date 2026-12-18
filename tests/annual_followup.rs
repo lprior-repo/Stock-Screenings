@@ -30,6 +30,12 @@ struct Decision {
     #[serde(default)]
     remaining_issues: Vec<String>,
     holds: Vec<String>,
+    #[serde(default)]
+    registration: Value,
+    #[serde(default)]
+    non_reliance_notices: Vec<Value>,
+    #[serde(default)]
+    screen_holds: Vec<String>,
 }
 
 fn ledger(path: &Path) -> Result<BTreeMap<Id, Decision>> {
@@ -151,7 +157,21 @@ fn published_review_preserves_the_queue_and_blocks_unverified_symbols() -> Resul
     if !open.is_empty() {
         return Err("missing open cases".into());
     }
-    let text = fs::read_to_string(docs.join("annual-followup-watchlist.csv"))?;
+    verify_watchlist(
+        &docs.join("annual-followup-watchlist.csv"),
+        &eligible,
+        &blocked,
+        395,
+    )
+}
+
+fn verify_watchlist(
+    path: &Path,
+    eligible: &BTreeMap<&str, BTreeSet<&str>>,
+    blocked: &BTreeSet<&str>,
+    expected: usize,
+) -> Result<()> {
+    let text = fs::read_to_string(path)?;
     let mut seen = BTreeSet::new();
     for line in text.lines() {
         if line.split(',').count() > 25 {
@@ -159,13 +179,132 @@ fn published_review_preserves_the_queue_and_blocks_unverified_symbols() -> Resul
         }
         for symbol in line.split(',') {
             let owners = eligible.get(symbol).ok_or("no equity source")?;
-            if !seen.insert(symbol) || owners.len() != 1 || !owners.is_disjoint(&blocked) {
+            if !seen.insert(symbol) || owners.len() != 1 || !owners.is_disjoint(blocked) {
                 return Err(format!("ambiguous or blocked symbol {symbol}").into());
             }
         }
     }
-    if seen.len() != 395 {
+    if seen.len() != expected {
         return Err("unexpected candidate count".into());
     }
     Ok(())
+}
+
+#[test]
+fn recheck_verifies_registration_and_vetoes_issuer_notices() -> Result<()> {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let prior = ledger(&docs.join("annual-followup.jsonl"))?;
+    let rows = ledger(&docs.join("annual-recheck.jsonl"))?;
+    if !rows.keys().eq(prior.keys()) {
+        return Err("changed queue".into());
+    }
+    let mut notices = BTreeSet::new();
+    let mut open = BTreeMap::new();
+    let mut blocked = BTreeSet::new();
+    let mut eligible = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut parents = BTreeSet::new();
+    for (key, r) in &rows {
+        let before = prior.get(key).ok_or("missing prior")?;
+        let pending = matches!(before.status.as_str(), "review" | "joint_review");
+        if before.raw_hash != r.raw_hash || pending != r.registration.is_object() {
+            return Err("registration coverage changed".into());
+        }
+        if pending {
+            for field in ["master_sha256", "submissions_sha256", "header_sha256"] {
+                screener::model::validate_hash(
+                    r.registration
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .ok_or("missing digest")?,
+                )?;
+            }
+            if r.form.ends_with("/A") {
+                let candidates = r
+                    .registration
+                    .get("original_candidates")
+                    .and_then(Value::as_array)
+                    .ok_or("missing originals")?;
+                let [p] = candidates.as_slice() else {
+                    return Err("ambiguous original".into());
+                };
+                let when = |v: &Value| -> Result<time::OffsetDateTime> {
+                    Ok(time::OffsetDateTime::parse(
+                        v.get("accepted_utc")
+                            .and_then(Value::as_str)
+                            .ok_or("invalid time")?,
+                        &time::format_description::well_known::Rfc3339,
+                    )?)
+                };
+                if when(p)? >= when(&r.registration)? {
+                    return Err("original must precede amendment".into());
+                }
+                parents.insert(key);
+            }
+        }
+        if r.non_reliance_notices.is_empty() != r.screen_holds.is_empty() {
+            return Err("notice hold mismatch".into());
+        }
+        for n in &r.non_reliance_notices {
+            let a = n
+                .get("accession")
+                .and_then(Value::as_str)
+                .ok_or("missing accession")?;
+            notices.insert(a);
+        }
+        if r.status == "resolved"
+            && (!r.holds.is_empty() || !r.remaining_issues.is_empty() || !r.screen_holds.is_empty())
+        {
+            return Err("unresolved issue passed".into());
+        }
+        if matches!(r.status.as_str(), "review" | "joint_review") {
+            open.insert(key.clone(), r);
+        }
+        if r.status != "resolved" || r.action != "ready_for_screen" {
+            blocked.insert(r.cik.as_str());
+            if !r.equity_symbols.is_empty() {
+                return Err("blocked equity symbols".into());
+            }
+        }
+        for symbol in &r.equity_symbols {
+            if r.form != "10-K" {
+                return Err("unexpected symbol source".into());
+            }
+            eligible
+                .entry(symbol.as_str())
+                .or_default()
+                .insert(r.cik.as_str());
+        }
+    }
+    if notices.len() != 30 || parents.len() != 154 {
+        return Err("unexpected notice or parent coverage".into());
+    }
+    for record in
+        csv::Reader::from_path(docs.join("annual-recheck-open.csv"))?.deserialize::<Open>()
+    {
+        let item = record?;
+        let r = open
+            .remove(&(item.cik, item.accession))
+            .ok_or("unexpected open row")?;
+        if item.action != r.action
+            || item.remaining_issues != r.remaining_issues.join(" | ")
+            || item.holds
+                != r.holds
+                    .iter()
+                    .chain(&r.screen_holds)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+        {
+            return Err("open evidence differs".into());
+        }
+    }
+    if !open.is_empty() {
+        return Err("incomplete open export".into());
+    }
+    verify_watchlist(
+        &docs.join("annual-recheck-watchlist.csv"),
+        &eligible,
+        &blocked,
+        448,
+    )
 }

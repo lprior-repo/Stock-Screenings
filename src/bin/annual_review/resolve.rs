@@ -78,6 +78,7 @@ fn membership(detail: &Value, row: &Row, requested: &str) -> Result<Membership> 
 }
 struct Input<'a> {
     statements: Option<&'a super::statements::Statements>,
+    registration: Option<&'a super::registration::Registration>,
     row: &'a Row,
     detail: Option<(String, String)>,
     extra: Option<(String, String)>,
@@ -96,7 +97,14 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         return Err(format!("baseline association mismatch {}", row.accession).into());
     }
     drop(original);
-    let report = filing::parse(&bytes, Some(&row.form), Some(&row.cik), None)?;
+    let exhibits = input
+        .registration
+        .into_iter()
+        .flat_map(|r| r.exhibits.values())
+        .map(|h| store.read(h, MAX_PAYLOAD_BYTES))
+        .collect::<Result<Vec<_>>>()?;
+    let report =
+        filing::parse_with_exhibits(&bytes, Some(&row.form), Some(&row.cik), None, &exhibits)?;
     if report.sha256 != row.raw_hash || report.form != row.form {
         return Err("primary hash or form mismatch".into());
     }
@@ -109,7 +117,20 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         detail_hash = Some(h);
         source_cik = Some(cik);
         match membership(&detail, row, cik) {
-            Ok(m) => Some(m),
+            Ok(m) => {
+                if let Some(reg) = input.registration {
+                    reg.validate(
+                        &store.read(&reg.header, MAX_PAYLOAD_BYTES)?,
+                        row,
+                        &detail,
+                        &m.ids,
+                        m.sic.as_deref(),
+                        input.sic.as_deref(),
+                    )
+                    .map_err(|e| format!("{} {}: {e}", row.cik, row.accession))?;
+                }
+                Some(m)
+            }
             Err(e) => {
                 flags.insert(e.to_string());
                 None
@@ -123,6 +144,12 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     let sic = member.as_ref().and_then(|m| m.sic.as_deref());
     let joint = count.is_some_and(|n| n > 1);
     let abs = sic == Some("6189") && input.sic.as_deref() == sic;
+    let history = input.registration.map(|reg| &reg.history);
+    let drift = sic != input.sic.as_deref() && sic.is_some();
+    let check_single = !joint
+        && history.is_some()
+        && row.form == "10-K"
+        && (row.companyfacts_count == 0 || !exhibits.is_empty() || drift);
     let mut evidence = Value::Null;
     let mut quarterly = Value::Null;
     let mut verified_joint = false;
@@ -137,6 +164,7 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
                     report.inline_xbrl.as_ref(),
                     xml,
                     store,
+                    check_single,
                 ),
                 Err(e) => Err(e.into()),
             }
@@ -160,7 +188,9 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
                         flags.insert("SEC XML issuer mapping ambiguous".into());
                     }
                 }
-                if verified_joint && let Some(statements) = input.statements {
+                if result.get("attributed") == Some(&json!(true))
+                    && let Some(statements) = input.statements
+                {
                     let scope = result
                         .get("scoped_hash")
                         .and_then(Value::as_str)
@@ -177,6 +207,9 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
                         }
                         quarterly = record;
                     }
+                }
+                if !exhibits.is_empty() && result.get("attributed") != Some(&json!(true)) {
+                    flags.insert("incomplete cross-document numeric reconciliation".into());
                 }
                 evidence = json!({"hash":digest,"document":file,"checks":result});
             }
@@ -208,7 +241,14 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         })
         .cloned()
         .collect();
-    if sic != input.sic.as_deref() && sic.is_some() {
+    let verified_balances = quarterly.get("verified") == Some(&json!(true));
+    let historical_sic = drift
+        && history.is_some()
+        && verified_balances
+        && !joint
+        && sic != Some("6189")
+        && input.sic.as_deref() != Some("6189");
+    if drift && !historical_sic {
         flags.insert("SEC industry codes differ".into());
     }
     // Recompute parser-dependent checks. Preserve external evidence gaps,
@@ -244,17 +284,20 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         flags.insert("no period-end Companyfacts observations".into());
     }
     // Companyfacts omits many dimensional subsidiary observations. Permit
-    // a separately labelled, scoped result only for a fully mapped subsidiary
+    // a scoped result only for a fully mapped member or single issuer
     // corroborated by the SEC quarterly tables. Never waive a disagreement.
     let mut coverage_gaps = BTreeSet::new();
-    if verified_joint
+    let verified_member = verified_joint
+        && ["coreg", "consolidated_member"].iter().any(|k| {
+            quarterly
+                .get(k)
+                .and_then(Value::as_str)
+                .is_some_and(|v| !v.is_empty())
+        });
+    if (verified_member || check_single)
         && row.companyfacts_count == 0
         && row.form == "10-K"
-        && quarterly.get("verified") == Some(&json!(true))
-        && quarterly
-            .get("coreg")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty())
+        && verified_balances
     {
         for gap in [
             "no corroborating Companyfacts observations",
@@ -277,14 +320,15 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     } else {
         "review"
     };
+    let scoped_only = joint || historical_sic || !coverage_gaps.is_empty();
     let equities = match (&report.inline_xbrl, &report.report_period_end) {
-        (Some(doc), Some(period)) if status == "resolved" && !joint && row.form == "10-K" => {
+        (Some(doc), Some(period)) if status == "resolved" && !scoped_only && row.form == "10-K" => {
             super::watchlist::equities(doc, &row.cik, period)
         }
         _ => BTreeSet::new(),
     };
     let action = match status {
-        "resolved" if verified_joint => "use_scoped_facts_only",
+        "resolved" if scoped_only => "use_scoped_facts_only",
         "resolved" => "ready_for_screen",
         "unverified" => "check_sec_detail",
         "asset_backed" => "separate_asset_backed_analysis",
@@ -315,14 +359,16 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         "raw_hash":row.raw_hash,"previous_hash":row.parsed_hash,"parsed_hash":hash,
         "detail_hash":detail_hash,"detail_cik":source_cik,"filer_count":count,"sic":sic,
         "report_period":report.report_period_end,"item_count":report.items.len(),
-        "quarterly":quarterly,"companyfacts_gaps":coverage_gaps,"evidence":evidence,"remaining_issues":remaining,"status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
+        "registration":history,"sic_at_filing_only":historical_sic,"quarterly":quarterly,"companyfacts_gaps":coverage_gaps,"evidence":evidence,"remaining_issues":remaining,"status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
     )
 }
 pub(super) struct Output<'a> {
     pub path: &'a Path,
     pub watchlist: Option<&'a Path>,
     pub prior: Option<&'a Path>,
-    pub statements: Option<(&'a Path, &'a str)>,
+    pub statements: Vec<(&'a Path, &'a str)>,
+    pub indexes: &'a [std::path::PathBuf],
+    pub history: Option<(&'a Path, &'a Path)>,
 }
 pub(super) fn run(
     details: &Connection,
@@ -334,8 +380,9 @@ pub(super) fn run(
 ) -> Result<()> {
     let statements = output
         .statements
+        .into_iter()
         .map(|(path, digest)| super::statements::Statements::load(path, digest, rows))
-        .transpose()?;
+        .collect::<Result<Vec<_>>>()?;
     let required = output
         .prior
         .map(|p| super::supplement::selected(rows, p))
@@ -348,6 +395,16 @@ pub(super) fn run(
         dir: objects,
         gzip: false,
     };
+    let notices = output
+        .history
+        .map(|_| super::notices::load(&db, details, store, rows))
+        .transpose()?;
+    let mut registration = output
+        .history
+        .map(|(prior, path)| super::registration::load(path, &db, details, store, rows, prior))
+        .transpose()?
+        .unwrap_or_default();
+    super::master::confirm(output.indexes, rows, &mut registration)?;
     let mut inputs = Vec::new();
     for row in rows {
         let sic:Option<String>=db.query_row("select i.sic from jobs j join issuers i using(cik)
@@ -382,8 +439,18 @@ pub(super) fn run(
             )
             .into());
         }
+        let mut sources = statements.iter().filter(|s| s.contains(&row.accession));
+        let source = sources.next();
+        if sources.next().is_some() {
+            return Err("accession in multiple SEC quarterly ZIPs".into());
+        }
+        let reg = registration.get(&(row.cik.clone(), row.accession.clone()));
+        if reg.is_some() && extra.is_none() {
+            return Err("missing corroborated supplement".into());
+        }
         inputs.push(Input {
-            statements: statements.as_ref(),
+            statements: source,
+            registration: reg,
             row,
             detail,
             sic,
@@ -413,7 +480,16 @@ pub(super) fn run(
             }
             Ok(results)
         })?;
-        for (input, value) in group.iter().zip(results) {
+        for (input, mut value) in group.iter().zip(results) {
+            if let Some(notices) = &notices {
+                super::notices::apply(
+                    &mut value,
+                    notices
+                        .get(&input.row.cik)
+                        .map(Vec::as_slice)
+                        .unwrap_or_default(),
+                );
+            }
             let status = value
                 .get("status")
                 .and_then(Value::as_str)

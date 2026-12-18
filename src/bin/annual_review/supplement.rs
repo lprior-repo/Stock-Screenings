@@ -13,6 +13,12 @@ struct Prior {
 }
 
 pub(super) fn selected(rows: &[Row], path: &Path) -> Result<BTreeSet<String>> {
+    Ok(selected_rows(rows, path)?
+        .into_iter()
+        .map(|(_, a)| a)
+        .collect())
+}
+pub(super) fn selected_rows(rows: &[Row], path: &Path) -> Result<BTreeSet<(String, String)>> {
     let mut pending = rows
         .iter()
         .map(|r| ((r.cik.clone(), r.accession.clone()), &r.raw_hash))
@@ -25,7 +31,7 @@ pub(super) fn selected(rows: &[Row], path: &Path) -> Result<BTreeSet<String>> {
         }
         match row.status.as_str() {
             "review" | "joint_review" | "unverified" => {
-                selected.insert(row.accession);
+                selected.insert((row.cik, row.accession));
             }
             "asset_backed" | "resolved" => {}
             _ => return Err("unknown review status".into()),
@@ -206,8 +212,48 @@ pub(super) fn header(row: &Row, data: &[u8]) -> Result<Value> {
     Ok(serde_json::json!({"kind":"header_only","header_identity":true,"matched_primary":false}))
 }
 
+pub(super) fn exhibits(detail: &Value) -> Result<Vec<String>> {
+    let mut names = BTreeSet::new();
+    for entry in detail
+        .pointer("/filingDocs/format-files/files")
+        .and_then(Value::as_array)
+        .ok_or("missing EDGAR file list")?
+        .iter()
+        .skip(1)
+    {
+        if !entry
+            .get("inline-xbrl")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            continue;
+        }
+        let name = entry
+            .get("doc")
+            .and_then(Value::as_str)
+            .ok_or("missing inline exhibit name")?;
+        if !entry
+            .get("type")
+            .and_then(Value::as_str)
+            .is_some_and(|t| t.starts_with("EX-"))
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+            || !(name.ends_with(".htm") || name.ends_with(".html"))
+            || !names.insert(name.to_owned())
+            || names.len() > 32
+        {
+            return Err("unsafe or ambiguous inline exhibit".into());
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
 pub(super) fn valid_response(name: &str, acc: &str, data: &[u8]) -> bool {
-    if name.ends_with(".xml") {
+    if name.ends_with(".htm") || name.ends_with(".html") {
+        data.windows(4).any(|v| v.eq_ignore_ascii_case(b"<ix:"))
+            && data.windows(7).any(|v| v.eq_ignore_ascii_case(b"</html>"))
+    } else if name.ends_with(".xml") {
         data.windows(5).any(|v| v == b":xbrl" || v == b"<xbrl")
             && (data.trim_ascii_end().ends_with(b":xbrl>")
                 || data.trim_ascii_end().ends_with(b"</xbrl>"))

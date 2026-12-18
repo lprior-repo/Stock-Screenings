@@ -115,7 +115,26 @@ impl Statements {
         table(&mut archive, "num.txt", &wanted, |n: Number| out.add(n))?;
         Ok(out)
     }
+    pub(super) fn contains(&self, accession: &str) -> bool {
+        self.filings.contains_key(accession)
+    }
     fn add(&mut self, n: Number) -> Result<()> {
+        let key = if n.coreg.is_empty() {
+            if n.segments.is_empty() {
+                String::new()
+            } else if n.segments.starts_with("ConsolidatedEntities=")
+                && n.segments.ends_with(';')
+                && n.segments.matches(';').count() == 1
+            {
+                n.segments.clone()
+            } else {
+                return Ok(());
+            }
+        } else if n.segments == format!("LegalEntity={};", n.coreg) {
+            n.coreg.clone()
+        } else {
+            return Ok(());
+        };
         if !balance(&n.tag)
             || n.uom != "USD"
             || n.qtrs != "0"
@@ -125,16 +144,11 @@ impl Statements {
                 .filings
                 .get(&n.adsh)
                 .is_none_or(|s| s.period != n.ddate)
-            || if n.coreg.is_empty() {
-                !n.segments.is_empty()
-            } else {
-                n.segments != format!("LegalEntity={};", n.coreg)
-            }
         {
             return Ok(());
         }
         self.amounts
-            .entry((n.adsh, n.coreg))
+            .entry((n.adsh, key))
             .or_default()
             .entry(n.tag)
             .or_default()
@@ -181,9 +195,16 @@ impl Statements {
             }
             _ => return None,
         };
+        let consolidated = proof.get("entity_axis").and_then(Value::as_str)
+            == Some("srt:ConsolidatedEntitiesAxis");
+        let key = if consolidated {
+            format!("ConsolidatedEntities={label};")
+        } else {
+            label.to_string()
+        };
         let mut matching = BTreeMap::new();
         let mut disputed = BTreeSet::new();
-        if let Some(values) = self.amounts.get(&(row.accession.clone(), label.into())) {
+        if let Some(values) = self.amounts.get(&(row.accession.clone(), key)) {
             for (tag, numbers) in values {
                 let mut source = super::attribution::Amounts::new();
                 for f in &doc.facts {
@@ -225,7 +246,7 @@ impl Statements {
             && matching.contains_key("LiabilitiesAndStockholdersEquity")
             && disputed.is_empty();
         Some(
-            json!({"zip_sha256":self.digest,"identity":identity,"coreg":label,"matched_usd":matching,"disputed":disputed,"verified":verified}),
+            json!({"zip_sha256":self.digest,"identity":identity,"coreg":if consolidated{""}else{label},"consolidated_member":if consolidated{Some(label)}else{None},"matched_usd":matching,"disputed":disputed,"verified":verified}),
         )
     }
 }

@@ -1,7 +1,8 @@
 //! Full-text 10-K / 8-K review. All offsets refer to the exported lines,
 //! never to raw EDGAR bytes. Repeated headings remain visible for review.
 mod annual;
-use super::{ixbrl::parse_ixbrl, sections::render_document, types::IxbrlDocument};
+mod indexed;
+use super::{sections::render_document, types::IxbrlDocument};
 use crate::{
     error::{Error, Result},
     model::{MAX_PAYLOAD_BYTES, sha256},
@@ -48,7 +49,7 @@ pub struct Item {
     /// One-based source lines of an earlier Item 8 pointer or a shared Part III notice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reference_lines: Vec<usize>,
-    /// Independently hashed Item 15 appendices outside the main section.
+    /// Independently hashed Item 15 appendices or indexed registrant sections.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub subsections: Vec<Subsection>,
     pub incorporated_by_reference: bool,
@@ -336,6 +337,22 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
         return None;
     }
     let tail = captures.get(2)?.as_str();
+    // Adjacent HTML spans can join the number and title. A complete
+    // standard title must match before accepting an unseparated caption.
+    if !annual && tail.starts_with(char::is_alphabetic) {
+        let expected = match label.as_str() {
+            "4.02" => {
+                "Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review"
+            }
+            "7.01" => "Regulation FD Disclosure",
+            "9.01" => "Financial Statements and Exhibits",
+            _ => return None,
+        };
+        return tail
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case(expected)
+            .then_some(label);
+    }
     if tail.starts_with(char::is_alphanumeric)
         || tail
             .strip_prefix('.')
@@ -489,11 +506,9 @@ fn annual_subheadings(
     let mut page_heads = BTreeMap::<String, usize>::new();
     let at_page = |i: usize| {
         lines.get(..i).is_some_and(|before| {
-            before
-                .iter()
-                .rev()
-                .take(3)
-                .any(|s| s.eq_ignore_ascii_case("table of contents"))
+            before.iter().rev().take(3).any(|s| {
+                s.eq_ignore_ascii_case("table of contents") || s.eq_ignore_ascii_case("part ii")
+            })
         })
     };
     for (i, labels) in cuts.iter() {
@@ -515,6 +530,39 @@ fn annual_subheadings(
             return true;
         };
         let current = annual::continuation_title(line, lines.get(idx.saturating_add(1)), pattern);
+        if let Some((ref key, continued)) = current
+            && label == &last
+        {
+            let same = Some(key) == previous_title.as_ref();
+            let numbered = idx
+                .checked_sub(1)
+                .and_then(|i| lines.get(i))
+                .is_some_and(|s| page_number(s));
+            if key == "table of contents"
+                || (key == "index" || key == "a index") && at_page(*idx)
+                || (numbered
+                    && same
+                    && lines.get(idx.saturating_add(1)).is_some_and(|s| {
+                        s.eq_ignore_ascii_case("director independence. (continued)")
+                    }))
+                || (numbered
+                    && same
+                    && key.ends_with("related stock")
+                    && lines.get(idx.saturating_add(1)).is_some_and(|s| {
+                        s.trim_end_matches(" (Continued)").eq_ignore_ascii_case(
+                            "holder matters and issuer purchases of equity securities.",
+                        )
+                    }))
+                || (numbered
+                    && continued
+                    && key == "managements discussion and analysis"
+                    && previous_title.as_deref().is_some_and(|s: &str| {
+                        s.starts_with("managements discussion and analysis of financial")
+                    }))
+            {
+                return false;
+            }
+        }
         if label == &last
             && let Some((ref key, true)) = current
             && Some(key) == previous_title.as_ref()
@@ -577,9 +625,10 @@ fn statement_pointer(lines: &[String]) -> bool {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
+    let text = text.strip_suffix(" as a smaller reporting company, we are not required to provide supplementary financial information.").unwrap_or(&text);
     let text = text
         .strip_suffix(" see also index to financial statements below.")
-        .unwrap_or(&text);
+        .unwrap_or(text);
     let points_to = [
         "page f-",
         "pages f-",
@@ -653,7 +702,9 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             line.as_str()
         };
         let mut labels = Vec::new();
-        if annual
+        if annual && indexed::combined_discussion(text) {
+            labels.extend(["7".to_string(), "7A".to_string()]);
+        } else if annual
             && (business_properties.is_match(text)
                 || text
                     .trim_end_matches('.')
@@ -691,13 +742,24 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                 }
             }
         }
+        if annual && !labels.is_empty() && indexed::embedded(lines, idx, &labels, &cuts) {
+            continue;
+        }
         if annual
             && !labels.is_empty()
             && annual::citation(text, idx.checked_sub(1).and_then(|i| lines.get(i)))
         {
             continue;
         }
-        if !labels.is_empty()
+        // A quarterly caption embedded in a 10-K still terminates the preceding
+        // section, but cannot stand in for the differently titled annual item.
+        let quarterly = annual && !labels.is_empty() && indexed::quarterly_caption(lines, idx);
+        if quarterly {
+            labels.clear();
+        }
+        if quarterly
+            || !labels.is_empty()
+            || (annual && indexed::entity_cover(lines, idx))
             || (line.len() < 24
                 && matches!(
                     line.trim_end_matches('.').to_ascii_uppercase().as_str(),
@@ -713,6 +775,12 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     if let Some(variants) = &variant_pattern {
         remove_running_heads(lines, &mut cuts, &pattern);
         annual_subheadings(lines, &mut cuts, variants);
+        indexed::correct_captions(lines, &mut cuts);
+        indexed::recover(lines, &mut cuts);
+        indexed::paired_statements(lines, &mut cuts);
+        if cuts.len() > 10_000 {
+            return Err(Error::Limit("filing item boundaries".into()));
+        }
     }
     let mut candidates = BTreeMap::<String, Vec<(usize, usize, Option<usize>)>>::new();
     for (i, (start, codes)) in cuts.iter().enumerate() {
@@ -747,6 +815,9 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                 {
                     return true;
                 }
+                if *start < 400 && indexed::empty_index_cell(lines, *start, body, &pattern) {
+                    return true;
+                }
                 if toc_page(title) {
                     return true;
                 }
@@ -763,6 +834,7 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                     || (*start < 400
                         && codes.iter().any(repeated_later)
                         && (body.first().is_some_and(|l| annual::contents_number(l))
+                            || indexed::directory(lines, *start, body, &pattern)
                             || title
                                 .trim_end_matches([' ', '|'])
                                 .rsplit_once('|')
@@ -794,6 +866,13 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     for (code, entries) in candidates {
         let mut selected = entries.iter().max_by_key(|v| v.2);
         let mut subsections = Vec::new();
+        if annual
+            && matches!(code.as_str(), "7" | "7A" | "8")
+            && let Some(sections) = indexed::registrants(lines, &entries)
+        {
+            selected = entries.iter().find(|v| v.2.is_some());
+            subsections = sections;
+        }
         if annual && code == "15" {
             let mut substantive = entries.iter().filter(|e| e.2.is_some_and(|n| n >= 40));
             if let (Some(parent), Some(child), None) =
@@ -820,7 +899,7 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             .iter()
             .filter(|v| v.2.is_some_and(|n| n >= 40))
             .count();
-        if annual && code == "8" && competing > 1 && size > 5000 {
+        if annual && code == "8" && subsections.is_empty() && competing > 1 && size > 5000 {
             let lower = body.to_ascii_lowercase();
             if lower.contains("balance sheets")
                 && lower.contains("cash flows")
@@ -1041,6 +1120,19 @@ pub fn parse(
     cik: Option<&str>,
     expected: Option<&str>,
 ) -> Result<Filing> {
+    parse_with_exhibits(bytes, form, cik, expected, &[])
+}
+
+/// Include resources and facts from other documents in the same EDGAR
+/// inline filing set. The source hash and visible lines remain the primary's.
+/// Callers must bind each exhibit to the filing detail and retain its digest.
+pub fn parse_with_exhibits(
+    bytes: &[u8],
+    form: Option<&str>,
+    cik: Option<&str>,
+    expected: Option<&str>,
+    exhibits: &[Vec<u8>],
+) -> Result<Filing> {
     if bytes.is_empty() || u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_PAYLOAD_BYTES {
         return Err(Error::Limit("filing size".into()));
     }
@@ -1150,7 +1242,7 @@ pub fn parse(
     let inline_xbrl = if !markup(part.body) {
         None
     } else {
-        match parse_ixbrl(part.body.as_bytes()) {
+        match super::ixbrl::parse_set(part.body.as_bytes(), exhibits) {
             Ok(doc) => {
                 if doc.truncated {
                     issues.insert("inline XBRL parser limit reached".into());
@@ -1342,6 +1434,16 @@ pub fn parse(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn compact_current_report_titles_require_the_whole_caption() {
+        let lines=["Item 4.02Non-Reliance on Previously Issued Financial Statements or a Related Audit Report or Completed Interim Review.","Restatement required.","Item 4.02Non-Reliance was discussed last year.","Item 7.01Regulation FD Disclosure","Other information","Item 9.01Financial Statements and Exhibits","Exhibit 99.1"].map(String::from);
+        let got = super::items(&lines, false, &mut std::collections::BTreeSet::new());
+        assert!(got.is_ok_and(|v| v.len() == 3
+            && v.first().is_some_and(|n| n.item == "4.02"
+                && n.occurrences == [1]
+                && n.end_line_inclusive == 3)));
+    }
+
     use super::*;
     #[test]
     fn month_and_ordinal_must_be_unambiguous() {

@@ -160,6 +160,7 @@ pub(super) fn continuation_title(
     let lower = title(rest);
     let base = lower
         .strip_suffix("(continued)")
+        .or_else(|| lower.strip_suffix("(continued"))
         .or_else(|| lower.strip_suffix(", continued"))
         .or_else(|| lower.strip_suffix(" continued"));
     let key = title(base.unwrap_or(&lower)).replace(['’', '\''], "");
@@ -171,10 +172,10 @@ pub(super) fn continuation_title(
 // or a column of "Page 23" links. Only use these extra forms when there
 // is a later candidate, to keep genuine headings after a page break.
 pub(super) fn contents_number(s: &str) -> bool {
-    if s.len() > 30 {
+    if s.len() > 80 {
         return false;
     }
-    let text = s.trim_matches([' ', '|']).to_ascii_lowercase();
+    let text = s.trim_matches([' ', '|', '\u{200b}']).to_ascii_lowercase();
     let v = text
         .strip_prefix("page ")
         .unwrap_or(&text)
@@ -183,9 +184,16 @@ pub(super) fn contents_number(s: &str) -> bool {
         v,
         "i" | "ii" | "iii" | "iv" | "v" | "vi" | "vii" | "viii" | "ix" | "x"
     ) || page_number(v)
+        || v.split_once(" - ")
+            .or_else(|| v.split_once(" – "))
+            .is_some_and(|(a, b)| page_number(a) && page_number(b))
+        || v.strip_prefix("iv-iv-").is_some_and(page_number)
         || v.strip_prefix('k').is_some_and(page_number)
         || v.split_once(['-', '‑', '–', '—']).is_some_and(|(part, n)| {
-            matches!(part.trim(), "i" | "ii" | "iii" | "iv" | "k" | "10k") && page_number(n.trim())
+            matches!(
+                part.trim(),
+                "i" | "ii" | "iii" | "iv" | "k" | "10k" | "a" | "b" | "c" | "page"
+            ) && page_number(n.trim())
         })
 }
 
@@ -258,6 +266,11 @@ pub(super) fn shared_notice(
         .get(after)
         .filter(|s| s.len() <= 800)?
         .to_ascii_lowercase();
+    if (text.starts_with("with respect to this part iii, incorporated by reference herein pursuant to rule") && text.contains("appearing in the proxy statement filed pursuant to regulation 14a"))
+        || (text.starts_with("the information required by each of items 10, 11, 12, 13, and 14, except as included below, is incorporated herein by reference") && text.contains("proxy statement"))
+        || (text.contains("for other information called for by items 10, 11, 12, 13 and 14, reference is made to") && text.contains("definitive proxy statement") && text.contains("which is incorporated herein by reference")) {
+        return Some((after.checked_add(1)?,true));
+    }
     (text.starts_with("the information required by ")
         && text
             .replace(", and", " and")
@@ -269,10 +282,38 @@ pub(super) fn shared_notice(
 // An inline citation can start a rendered line. Only reject it with a
 // grammatical continuation of the reference, never just a quoted title.
 pub(super) fn citation(line: &str, previous: Option<&String>) -> bool {
-    if line.len() > 240 {
+    if line.len() > 1024 {
         return false;
     }
     let lower = line.to_ascii_lowercase().replace(['“', '”'], "\"");
+    // These references can start multi-sentence paragraphs. Match only the
+    // opening clause to avoid consuming a heading followed by a reference.
+    if lower.starts_with("item 1a. risk factors of this annual report also contains ")
+        || lower.starts_with("item 1a. risk factors for a discussion of ")
+        || lower.starts_with("item 1a \"risk factors\" section were to occur")
+        || lower.starts_with("item 1a, \"risk factors\" in this annual report on form 10-k.")
+        || (lower.starts_with("item 1a. risk factors entitled ")
+            && lower.contains("included elsewhere in this annual report"))
+        || (lower.starts_with("item 2 properties, figure ")
+            && lower.contains("below shows the location of"))
+        || (lower.starts_with("item 7, \"management")
+            && lower.contains("\" discusses our consolidated financial statements,"))
+    {
+        return true;
+    }
+    if line.len() > 420 {
+        return false;
+    }
+    if lower.starts_with("item 8 reference is made to the consolidated financial statements included in item 8 of part ii")
+        || (lower.starts_with("item 8, note ") && lower.contains("to our consolidated financial statements includes a summary"))
+        || (lower.starts_with("item 8. financial statements and supplementary data – note ") && lower.contains(" includes detailed information about "))
+        || (lower.starts_with("item 1. - business -") && lower.contains(" for a more comprehensive discussion of "))
+        || (lower.starts_with("item 1. \"business-") && lower.ends_with("\" above."))
+        || (lower.starts_with("item 7, \"management") && lower.contains("\" many of which"))
+        || (lower.starts_with("item 1. business, and in note ") && previous.is_some_and(|s|s.ends_with("in Part I,")))
+        || (lower.starts_with("item 1 \"business - ") && lower.ends_with("\" in this report.")) {
+        return true;
+    }
     // A reference embedded in the body of a same-line disclosure must
     // not disqualify the heading that precedes it.
     if lower.matches(". ").count() > 1 || lower.matches("item ").count() > 1 {

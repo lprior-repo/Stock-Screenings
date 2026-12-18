@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Scope {
     host: String,
+    axis: Option<String>,
     member: Option<String>,
 }
 fn scope(ctx: &XbrlContext) -> Option<Scope> {
@@ -22,13 +23,19 @@ fn scope(ctx: &XbrlContext) -> Option<Scope> {
     }
     let member = match ctx.dimensions.as_slice() {
         [] => None,
-        [dim] if dim.axis == "dei:LegalEntityAxis" && !dim.member.trim().is_empty() => {
+        [dim]
+            if matches!(
+                dim.axis.as_str(),
+                "dei:LegalEntityAxis" | "srt:ConsolidatedEntitiesAxis"
+            ) && !dim.member.trim().is_empty() =>
+        {
             Some(dim.member.clone())
         }
         _ => return None,
     };
     Some(Scope {
         host: ctx.entity_id.clone(),
+        axis: ctx.dimensions.first().map(|d| d.axis.clone()),
         member,
     })
 }
@@ -190,6 +197,7 @@ pub(super) fn corroborate(
     inline: Option<&IxbrlDocument>,
     mut xml: IxbrlDocument,
     store: &Objects<'_>,
+    check_single: bool,
 ) -> Result<Value> {
     let period = row
         .indexed_period
@@ -240,7 +248,7 @@ pub(super) fn corroborate(
     };
     let fields = proof.as_object_mut().ok_or("evidence object")?;
     fields.insert("xml_identity".into(), json!(true));
-    if filers.len() < 2 {
+    if filers.len() < 2 && !check_single {
         return Ok(proof);
     }
     let Some(source) = inline else {
@@ -302,6 +310,7 @@ pub(super) fn corroborate(
     let hash = store.put(&serde_json::to_vec(&xml)?)?;
     fields.insert("scoped_hash".into(), json!(hash));
     fields.insert("host_cik".into(), json!(owner.host));
+    fields.insert("entity_axis".into(), json!(owner.axis));
     fields.insert("legal_entity_member".into(), json!(owner.member));
     fields.insert("numeric".into(), json!(numeric));
     fields.insert("matched".into(), json!(matched));
@@ -380,6 +389,7 @@ mod tests {
                 Some(&source),
                 extracted(text.as_bytes())?,
                 &store,
+                false,
             )
         };
         let result = check(XML)?;

@@ -51,6 +51,46 @@ pub fn parse_ixbrl(bytes: &[u8]) -> Result<IxbrlDocument> {
     parse_with_limits(bytes, DEFAULT_LIMITS)
 }
 
+/// Merge an inline document set by ID. An equal repeated context is
+/// harmless. A redefinition must never undo another document's binding.
+pub(super) fn parse_set(primary: &[u8], exhibits: &[Vec<u8>]) -> Result<IxbrlDocument> {
+    let mut doc = parse_ixbrl(primary)?;
+    let mut bytes = primary.len();
+    for data in exhibits {
+        bytes = bytes.saturating_add(data.len());
+        if u64::try_from(bytes).unwrap_or(u64::MAX) > crate::model::MAX_PAYLOAD_BYTES {
+            return Err(Error::Limit("inline document set size".into()));
+        }
+        let next = parse_ixbrl(data)?;
+        if next.truncated
+            || next.facts.len().saturating_add(doc.facts.len()) > DEFAULT_LIMITS.max_facts
+        {
+            return Err(Error::Limit("inline document set facts".into()));
+        }
+        for (id, ctx) in next.contexts {
+            if doc.contexts.get(&id).is_some_and(|c| c != &ctx) {
+                return Err(Error::Invalid(
+                    "conflicting context across inline documents".into(),
+                ));
+            }
+            doc.contexts.insert(id, ctx);
+        }
+        if doc.contexts.len() > DEFAULT_LIMITS.max_contexts {
+            return Err(Error::Limit("inline document set contexts".into()));
+        }
+        for (id, unit) in next.units {
+            if doc.units.get(&id).is_some_and(|u| u != &unit) {
+                return Err(Error::Invalid(
+                    "conflicting unit across inline documents".into(),
+                ));
+            }
+            doc.units.insert(id, unit);
+        }
+        doc.facts.extend(next.facts);
+    }
+    Ok(doc)
+}
+
 fn parse_with_limits(bytes: &[u8], limits: Limits) -> Result<IxbrlDocument> {
     let text = std::str::from_utf8(bytes).map_err(|e| {
         Error::Invalid(format!("iXBRL is not UTF-8 after byte {}", e.valid_up_to()))
@@ -1201,6 +1241,22 @@ mod tests {
             fact(&doc, "us-gaap:Rev").and_then(|f| f.amount),
             dec("1234567.89")
         );
+    }
+
+    #[test]
+    fn inline_set_shares_resources_but_rejects_conflicts() {
+        let first=br#"<html><ix:nonNumeric name="dei:EntityCentralIndexKey" contextRef="c_FY24">0000123456</ix:nonNumeric></html>"#;
+        let other = format!("{HEAD}{TAIL}");
+        assert!(
+            parse_set(first, &[other.as_bytes().to_vec()])
+                .is_ok_and(|d| d.contexts.contains_key("c_FY24") && d.facts.len() == 1)
+        );
+        for changed in [
+            other.replace("USD", "EUR"),
+            other.replace("0000123456", "0000123457"),
+        ] {
+            assert!(parse_set(other.as_bytes(), &[changed.into_bytes()]).is_err());
+        }
     }
 
     #[test]

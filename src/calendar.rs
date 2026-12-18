@@ -32,6 +32,16 @@ pub fn last_session_before(date: &str) -> Result<String> {
 
 /// US Eastern civil date using the post-2007 transition rules.
 pub fn eastern_date_for(instant: time::OffsetDateTime) -> Result<String> {
+    let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
+        .map_err(|error| Error::Invalid(error.to_string()))?;
+    eastern_time_for(instant)?
+        .date()
+        .format(&format)
+        .map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// US Eastern civil time, including the post-2007 daylight saving transitions.
+pub fn eastern_time_for(instant: time::OffsetDateTime) -> Result<time::OffsetDateTime> {
     let now_utc = instant.to_offset(time::UtcOffset::UTC);
     let year = now_utc.year();
     let dst_start_date = nth_sunday_of_month(year, time::Month::March, 2)?;
@@ -49,13 +59,7 @@ pub fn eastern_date_for(instant: time::OffsetDateTime) -> Result<String> {
     };
     let offset = time::UtcOffset::from_hms(offset_hours, 0, 0)
         .map_err(|error| Error::Invalid(error.to_string()))?;
-    let format = time::format_description::parse_borrowed::<2>("[year]-[month]-[day]")
-        .map_err(|error| Error::Invalid(error.to_string()))?;
-    now_utc
-        .to_offset(offset)
-        .date()
-        .format(&format)
-        .map_err(|error| Error::Invalid(error.to_string()))
+    Ok(now_utc.to_offset(offset))
 }
 
 fn nth_sunday_of_month(year: i32, month: time::Month, nth: u8) -> Result<time::Date> {

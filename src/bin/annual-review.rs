@@ -1,8 +1,14 @@
 //! Reconcile annual review rows against the SEC filing detail and archived primary.
 #[path = "annual_review/attribution.rs"]
 mod attribution;
+#[path = "annual_review/master.rs"]
+mod master;
+#[path = "annual_review/notices.rs"]
+mod notices;
 #[path = "us_archive/objects.rs"]
 mod objects;
+#[path = "annual_review/registration.rs"]
+mod registration;
 #[path = "annual_review/resolve.rs"]
 mod resolve;
 #[path = "annual_review/statements.rs"]
@@ -54,12 +60,30 @@ enum Command {
         /// Require a cached supplement for every unresolved accession in this prior review.
         #[arg(long)]
         require_supplement: Option<PathBuf>,
-        /// SEC Financial Statement Data Sets quarterly ZIP for co-registrants.
+        /// Prior decisions selecting headers, submission histories and inline exhibit sets. Requires fetch-notices.
+        #[arg(long,requires_all=["submissions","require_supplement","master_index"])]
+        corroborate: Option<PathBuf>,
+        /// SEC submissions ZIP whose digest matches the archived snapshot.
+        #[arg(long, requires = "corroborate")]
+        submissions: Option<PathBuf>,
+        /// Quarterly master.idx files covering filings and their original reports.
+        #[arg(long, requires = "corroborate")]
+        master_index: Vec<PathBuf>,
+        /// SEC Financial Statement Data Sets quarterly ZIP. Repeat for multiple quarters.
         #[arg(long, requires = "statements_sha256")]
-        statements: Option<PathBuf>,
+        statements: Vec<PathBuf>,
         /// Expected SHA-256 of the original quarterly ZIP.
         #[arg(long, requires = "statements")]
-        statements_sha256: Option<String>,
+        statements_sha256: Vec<String>,
+    },
+    /// Cache 8-K and 8-K/A non-reliance notices for all reviewed issuers.
+    FetchNotices {
+        db: PathBuf,
+        /// Optional JSON evidence grouped by issuer, including parser warnings.
+        #[arg(long)]
+        report: Option<PathBuf>,
+        #[arg(long, default_value = "policy.toml")]
+        policy: PathBuf,
     },
     /// Fetch one EDGAR filing detail per accession. Successful downloads are reused.
     Fetch {
@@ -70,6 +94,9 @@ enum Command {
         /// Fetch supporting filings for unresolved rows in a prior decision file.
         #[arg(long)]
         supplement: Option<PathBuf>,
+        /// Fetch accession headers and listed inline exhibits for this prior review.
+        #[arg(long, requires = "supplement")]
+        corroborate: bool,
     },
 }
 #[derive(Deserialize)]
@@ -136,6 +163,7 @@ fn fetch(
     provider: SecDocumentFetcher,
     workers: u8,
     prior: Option<&Path>,
+    corroborate: bool,
 ) -> Result<()> {
     let mut selected = BTreeMap::new();
     for row in rows {
@@ -146,34 +174,49 @@ fn fetch(
         .map(|path| supplement::selected(rows, path))
         .transpose()?;
     for (acc, cik) in selected {
-        let (source, name) = if let Some(set) = &filter {
+        let (source, names) = if let Some(set) = &filter {
             if !set.contains(acc) {
                 continue;
             }
-            supplement::source(&db, store, acc)?
+            let (source, doc) = supplement::source(&db, store, acc)?;
+            let names = if corroborate {
+                let hash: String =
+                    db.query_row("select hash from details where accession=?", [acc], |r| {
+                        r.get(0)
+                    })?;
+                let mut names =
+                    supplement::exhibits(&serde_json::from_slice(&store.load(&hash)?)?)?;
+                names.push(format!("{acc}.hdr.sgml"));
+                names
+            } else {
+                vec![doc]
+            };
+            (source, names)
         } else {
-            (cik.clone(), format!("{acc}-index.json"))
+            (cik.clone(), vec![format!("{acc}-index.json")])
         };
-        let existing: Option<String> = if prior.is_some() {
-            db.query_row(
-                "select hash from supplements where accession=? and doc=? and cik=?",
-                params![acc, name, source],
-                |r| r.get(0),
-            )
-            .optional()?
-        } else {
-            db.query_row("select hash from details where accession=?", [acc], |r| {
-                r.get(0)
-            })
-            .optional()?
-        };
-        if let Some(hash) = existing {
-            store.load(&hash)?;
-        } else {
-            queue.push((acc, source, name));
+        for name in names {
+            let existing: Option<String> = if prior.is_some() {
+                db.query_row(
+                    "select hash from supplements where accession=? and doc=? and cik=?",
+                    params![acc, name, source],
+                    |r| r.get(0),
+                )
+                .optional()?
+            } else {
+                db.query_row("select hash from details where accession=?", [acc], |r| {
+                    r.get(0)
+                })
+                .optional()?
+            };
+            if let Some(hash) = existing {
+                store.load(&hash)?;
+            } else {
+                queue.push((acc, source.clone(), name));
+            }
         }
     }
-    eprintln!("{} rows, {} uncached accessions", rows.len(), queue.len());
+    eprintln!("{} rows, {} uncached documents", rows.len(), queue.len());
     let queue = &Mutex::new(queue.into_iter());
     let db = &Mutex::new(db);
     let stop = &AtomicBool::new(false);
@@ -269,6 +312,28 @@ fn main() -> Result<()> {
         gzip: true,
     };
     match args.command {
+        Command::FetchNotices {
+            db: archive,
+            policy,
+            report,
+        } => {
+            let lock = File::open(&archive)?;
+            lock.try_lock_shared()?;
+            let archive =
+                Connection::open_with_flags(archive, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            notices::fetch(
+                &archive,
+                &db,
+                &store,
+                &rows,
+                SecDocumentFetcher::archive(&screener::policy::load(&policy)?.0),
+            )?;
+            if let Some(path) = report {
+                let data = notices::load(&archive, &db, &store, &rows)?;
+                serde_json::to_writer(File::create_new(path)?, &data)?;
+            }
+            Ok(())
+        }
         Command::Resolve {
             db: archive,
             objects,
@@ -277,6 +342,9 @@ fn main() -> Result<()> {
             require_supplement,
             statements,
             statements_sha256,
+            corroborate,
+            submissions,
+            master_index,
         } => resolve::run(
             &db,
             &store,
@@ -287,13 +355,24 @@ fn main() -> Result<()> {
                 path: &output,
                 watchlist: watchlist.as_deref(),
                 prior: require_supplement.as_deref(),
-                statements: statements.as_deref().zip(statements_sha256.as_deref()),
+                indexes: &master_index,
+                history: corroborate.as_deref().zip(submissions.as_deref()),
+                statements: if statements.len() == statements_sha256.len() {
+                    statements
+                        .iter()
+                        .zip(&statements_sha256)
+                        .map(|(p, h)| (p.as_path(), h.as_str()))
+                        .collect()
+                } else {
+                    return Err("one digest required for each quarterly ZIP".into());
+                },
             },
         ),
         Command::Fetch {
             policy,
             workers,
             supplement,
+            corroborate,
         } => fetch(
             db,
             &store,
@@ -301,6 +380,7 @@ fn main() -> Result<()> {
             SecDocumentFetcher::archive(&screener::policy::load(&policy)?.0),
             workers,
             supplement.as_deref(),
+            corroborate,
         ),
     }
 }
