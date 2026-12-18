@@ -95,9 +95,6 @@ fn acquire(
     let mut entities = entities::collect_free(members, collector)?;
     let mut macro_series =
         capture_live_inputs(options, policy, provider, collector, &mut entities)?;
-    for work in &mut entities.securities {
-        super::split_audit::apply_facts(collector, &mut work.security, &options.as_of)?;
-    }
     add_gap(
         &mut collector.gaps,
         None,
@@ -148,6 +145,31 @@ fn acquire(
 }
 
 pub(super) fn capture_live_inputs(
+    options: &RefreshOptions,
+    policy: &Policy,
+    provider: &mut Provider,
+    collector: &mut Collector,
+    entities: &mut entities::Entities,
+) -> Result<Vec<MacroSeries>> {
+    let series = capture_sources(options, policy, provider, collector, entities)?;
+    // Both free refreshes and watchlists need the issuer veto after the
+    // independent SEC and price collectors have finished merging.
+    verify_splits(collector, &mut entities.securities, &options.as_of)?;
+    Ok(series)
+}
+
+pub(super) fn verify_splits(
+    collector: &mut Collector,
+    securities: &mut [entities::SecurityWork],
+    end: &str,
+) -> Result<()> {
+    for work in securities {
+        super::split_audit::apply_facts(collector, &mut work.security, end)?;
+    }
+    Ok(())
+}
+
+fn capture_sources(
     options: &RefreshOptions,
     policy: &Policy,
     provider: &mut Provider,

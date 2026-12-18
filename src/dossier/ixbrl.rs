@@ -401,7 +401,11 @@ impl Parser {
     }
 
     fn namespace(&self, e: &BytesStart<'_>, prefix: &[u8]) -> Result<Option<String>> {
-        let key = [b"xmlns:".as_slice(), prefix].concat();
+        let key = if prefix.is_empty() {
+            b"xmlns".to_vec()
+        } else {
+            [b"xmlns:".as_slice(), prefix].concat()
+        };
         Ok(attr_value(e, self.decoder, &key)?.or_else(|| {
             self.stack
                 .iter()
@@ -466,8 +470,23 @@ impl Parser {
         } else {
             false
         };
-        let tag = if instance_alias || (self.default_instance_ns && !name.as_ref().contains(&b':'))
+        let tag = if self.ctx.is_some()
+            && matches!(local.as_ref(), b"explicitMember" | b"typedMember")
         {
+            // Never silently demote an unrecognized dimension to a
+            // consolidated context. Legacy fragments can omit the standard
+            // prefix declaration, but an explicit rebinding must be honored.
+            let prefix = name.prefix();
+            let prefix = prefix.as_ref().map_or(b"".as_slice(), |p| p.as_ref());
+            let binding = self.namespace(e, prefix)?;
+            if binding.as_deref() != Some("http://xbrl.org/2006/xbrldi")
+                && !(prefix == b"xbrldi" && binding.is_none())
+            {
+                return Err(Error::Invalid("unverified XBRL dimension namespace".into()));
+            }
+            qualified = [b"xbrldi:".as_slice(), local.as_ref()].concat();
+            qualified.as_slice()
+        } else if instance_alias || (self.default_instance_ns && !name.as_ref().contains(&b':')) {
             qualified = [b"xbrli:".as_slice(), local.as_ref()].concat();
             qualified.as_slice()
         } else {
@@ -887,10 +906,10 @@ impl Parser {
 // shadow a legitimate outer binding. Prefix spelling alone is insufficient.
 fn namespace_declarations(e: &BytesStart<'_>, decoder: Decoder) -> Result<Vec<(Vec<u8>, String)>> {
     let mut bindings = Vec::new();
-    if e.windows(6).any(|b| b == b"xmlns:") {
+    if e.windows(5).any(|b| b == b"xmlns") {
         for a in e.attributes() {
             let a = a.map_err(|err| Error::Invalid(format!("namespace attribute: {err}")))?;
-            if a.key.as_ref().starts_with(b"xmlns:") {
+            if a.key.as_ref() == b"xmlns" || a.key.as_ref().starts_with(b"xmlns:") {
                 let value = a
                     .decode_and_unescape_value(decoder)
                     .map_err(|err| Error::Invalid(format!("namespace binding: {err}")))?;
@@ -1567,6 +1586,34 @@ mod tests {
 #[cfg(test)]
 mod continuation_tests {
     use super::*;
+    #[test]
+    fn dimensional_aliases_preserve_scope_and_reject_shadowing() {
+        let raw = r#"<html xmlns:inst="http://www.xbrl.org/2003/instance" xmlns:dim="http://xbrl.org/2006/xbrldi">
+          <inst:context id="fy"><inst:entity><inst:identifier scheme="http://www.sec.gov/CIK">123</inst:identifier>
+          <inst:segment><dim:explicitMember dimension="abc:Axis">abc:Member</dim:explicitMember>
+          <dim:typedMember dimension="abc:Typed"><abc:Value>1</abc:Value></dim:typedMember></inst:segment>
+          </inst:entity><inst:period><inst:instant>2025-12-31</inst:instant></inst:period></inst:context></html>"#;
+        for xml in [
+            raw.to_owned(),
+            raw.replace("xmlns:dim=", "xmlns=").replace("dim:", ""),
+        ] {
+            assert!(
+                matches!(parse_ixbrl(xml.as_bytes()),Ok(doc) if doc.contexts.get("fy")
+                .is_some_and(|c| c.has_typed_dimension && c.dimensions.len()==1
+                    && c.dimensions.first().is_some_and(|d| d.axis=="abc:Axis" && d.member=="abc:Member")))
+            );
+        }
+        let bad = raw.replace("<inst:segment>", r#"<inst:segment xmlns:dim="urn:other">"#);
+        assert!(parse_ixbrl(bad.as_bytes()).is_err());
+        assert!(
+            parse_ixbrl(
+                raw.replace("dim:typedMember", "unknown:typedMember")
+                    .as_bytes()
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn instance_alias_respects_shadowed_namespace() {
         let raw=br#"<html xmlns:i="http://www.xbrl.org/2003/instance"><i:context id="fy"><i:entity><i:identifier scheme="http://www.sec.gov/CIK">123</i:identifier></i:entity><i:period><i:instant>2025-12-31</i:instant></i:period></i:context><div xmlns:i="urn:other"><i:context id="bad"><i:instant>2024-12-31</i:instant></i:context></div></html>"#;

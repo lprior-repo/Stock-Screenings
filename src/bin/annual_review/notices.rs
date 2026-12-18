@@ -109,18 +109,38 @@ pub(super) fn load(
 ) -> Result<BTreeMap<String, Vec<Value>>> {
     let mut notices = BTreeMap::<String, Vec<Value>>::new();
     for n in select(archive, rows)? {
-        let hash = cached(db, &n)?
-            .ok_or_else(|| format!("missing 4.02 notice {} (run fetch-notices)", n.accession))?;
-        let raw = store.read(&hash, MAX_PAYLOAD_BYTES)?;
-        let parsed = filing::parse(&raw, Some(&n.form), Some(&n.cik), Some(&n.items))?;
-        let parsed_hash = store.put(&serde_json::to_vec(&parsed)?)?;
         let url = format!(
             "https://www.sec.gov/Archives/edgar/data/{}/{}/{}",
             n.cik.trim_start_matches('0'),
             n.accession.replace('-', ""),
             n.doc
         );
-        notices.entry(n.cik).or_default().push(json!({"accession":n.accession,"form":n.form,"filed":n.filed,"primary_url":url,"raw_hash":hash,"parsed_hash":parsed_hash,"issues":parsed.issues,"section":parsed.items.iter().find(|item|item.item=="4.02")}));
+        let hash = cached(db, &n)?;
+        let (parsed_hash, issues, section) = if let Some(digest) = &hash {
+            // A corrupt pinned object is still an integrity failure.
+            let raw = store.read(digest, MAX_PAYLOAD_BYTES)?;
+            match filing::parse(&raw, Some(&n.form), Some(&n.cik), Some(&n.items)) {
+                Ok(parsed) => (
+                    Some(store.put(&serde_json::to_vec(&parsed)?)?),
+                    json!(parsed.issues),
+                    json!(parsed.items.iter().find(|item| item.item == "4.02")),
+                ),
+                Err(err) => (
+                    None,
+                    json!([format!("Item 4.02 parse failed: {err}")]),
+                    Value::Null,
+                ),
+            }
+        } else {
+            (
+                None,
+                json!(["Indexed Item 4.02 body not captured (run fetch-notices)"]),
+                Value::Null,
+            )
+        };
+        let record = json!({"accession":n.accession,"form":n.form,"filed":n.filed,
+            "primary_url":url,"raw_hash":hash,"parsed_hash":parsed_hash,"issues":issues,"section":section});
+        notices.entry(n.cik).or_default().push(record);
     }
     Ok(notices)
 }
@@ -149,6 +169,35 @@ mod tests {
         ));
         assert!(!plausible(b"<html>Document not found</html>"));
     }
+    #[test]
+    fn index_alone_holds_issuer_without_notice_cache_or_history() -> Result<()> {
+        let (r, _) = super::super::resolve::tests::sample();
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE jobs(cik, accession, form, filed, primary_doc, items);
+           CREATE TABLE supplements(accession, cik, doc, hash);
+           INSERT INTO jobs VALUES ('0000000002','first','8-K','2026-01-20','first.htm','4.02');",
+        )?;
+        let temp = tempfile::tempdir()?;
+        let store = Objects {
+            dir: temp.path(),
+            gzip: true,
+        };
+        let notices = load(&db, &db, &store, std::slice::from_ref(&r))?;
+        let entries = notices.get(&r.cik).ok_or("missing issuer veto")?;
+        let mut row =
+            json!({"status":"resolved","action":"ready_for_screen","equity_symbols":["ABC"]});
+        apply(&mut row, entries);
+        if row.get("status") != Some(&json!("review"))
+            || row.get("equity_symbols") != Some(&json!([]))
+            || row.pointer("/non_reliance_notices/0/accession") != Some(&json!("first"))
+            || row.pointer("/non_reliance_notices/0/raw_hash") != Some(&Value::Null)
+        {
+            return Err("uncached notice did not block candidate".into());
+        }
+        Ok(())
+    }
+
     #[test]
     fn issuer_veto_includes_prior_and_amended_notices() -> Result<()> {
         let (r, _) = super::super::resolve::tests::sample();

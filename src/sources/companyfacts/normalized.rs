@@ -478,13 +478,7 @@ impl<'a> Scope<'a> {
     }
 
     fn compute_debt(&self) -> Amount {
-        let direct = self.currency_tags(
-            &[
-                "DebtLongtermAndShorttermCombinedAmount",
-                "DebtAndCapitalLeaseObligations",
-            ],
-            PeriodKind::Instant,
-        );
+        let direct = self.currency_tags(super::DIRECT_DEBT, PeriodKind::Instant);
         let combined = self.currency_tags(
             &["LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities"],
             PeriodKind::Instant,

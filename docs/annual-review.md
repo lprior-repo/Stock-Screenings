@@ -1,5 +1,7 @@
 # Annual review follow-up
 
+**Historical results only.** The original watchlist predates mandatory Item 4.02 checks. Regenerate the list with the current resolver before use. The [latest review](annual-reconciliation.md) explains remaining restrictions and the archive dates.
+
 The [next review](annual-followup.md) rechecks every open case using additional SEC evidence. The results below preserve the earlier decisions used to select that evidence.
 
 We reprocessed **all 2,263 review rows** from the [annual audit](annual-sweep.md). The rows span 2,020 distinct accessions. Every accession now has an SEC filing detail. One gateway timeout cleared on retry. The five unavailable primary documents from the earlier sweep were outside this queue.
@@ -53,15 +55,21 @@ cache=data/edgar/annual-review
 
 The input is the original annual audit manifest, including the indexed period, original warnings and Companyfacts coverage fields. The resolver checks both original hashes against the archived job, reparses the primary, and stores the revised report under its digest in the review cache. It checks the filing date, period, form, primary filename, withdrawal status, filer count and CIK membership. A missing or mismatched filing detail produces an `unverified` row, a nonzero exit and no watchlist. Treat partial output after an error as incomplete.
 
+Every resolve pass checks the archived 8-K and 8-K/A item index for each issuer, including when `--corroborate` is omitted. An indexed Item 4.02 blocks all of that issuer’s candidates pending review. An uncached notice has a source URL and null body hashes. Run `fetch-notices` to obtain the text. Missing or unreadable text cannot clear the issuer. A digest mismatch still stops the run.
+
+## Check the export
+
+In a replay of all 2,263 rows with only the primary documents and SEC filing details cached, the index identified 30 distinct notices affecting 32 rows. No affected issuer appeared in the 491-symbol export, including BURU, CNTY and ROLR. Every exported symbol also appeared in the [496-symbol review with supplemental evidence](annual-candidates.csv). Both runs use the archive through December 2026. Neither represents a historical screen as of August 4, 2026.
+
 ## Use the candidates
 
-The [screening batches](annual-review-watchlist.csv) contain 270 symbols from 267 issuers in 11 lines. Each symbol must appear beside a common or ordinary share title in the same XBRL context, with a matching SEC issuer and reporting period. It must also map to exactly one CIK in the snapshot. An issuer needs a resolved 10-K in this review and no outstanding annual job in the archive. An amendment or transition report alone cannot add an issuer. The `equity_symbols` field records the cover matches before the archive-wide checks.
+The [original screening batches](annual-review-watchlist.csv) contained 270 symbols from 267 issuers in 11 lines. Each symbol must appear beside a common or ordinary share title in the same XBRL context, with a matching SEC issuer and reporting period. It must also map to exactly one CIK in the snapshot. An issuer needs a resolved 10-K in this review and no outstanding annual job in the archive. An amendment or transition report alone cannot add an issuer. The `equity_symbols` field records the cover matches before the archive-wide checks.
 
-To run the first batch with free sources, use a new output directory.
+Run the first newly generated batch only after the resolver succeeds. Use a new output directory.
 
 ```sh
 target/release/screener screen --free-sec \
-  --ticker "$(head -n 1 docs/annual-review-watchlist.csv)" \
+  --ticker "$(head -n 1 data/edgar/candidates.csv)" \
   --output-dir out/annual-review-01
 ```
 

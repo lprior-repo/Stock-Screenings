@@ -464,10 +464,9 @@ pub(super) fn run(
         dir: objects,
         gzip: false,
     };
-    let notices = output
-        .history
-        .map(|_| super::notices::load(&db, details, store, rows))
-        .transpose()?;
+    // An indexed Item 4.02 always vetoes the issuer, even in the basic
+    // resolve pass before registration and notice bodies are collected.
+    let notices = super::notices::load(&db, details, store, rows)?;
     let mut registration = output
         .history
         .map(|(prior, path)| super::registration::load(path, &db, details, store, rows, prior))
@@ -570,15 +569,13 @@ pub(super) fn run(
             Ok(results)
         })?;
         for (input, mut value) in group.iter().zip(results) {
-            if let Some(notices) = &notices {
-                super::notices::apply(
-                    &mut value,
-                    notices
-                        .get(&input.row.cik)
-                        .map(Vec::as_slice)
-                        .unwrap_or_default(),
-                );
-            }
+            super::notices::apply(
+                &mut value,
+                notices
+                    .get(&input.row.cik)
+                    .map(Vec::as_slice)
+                    .unwrap_or_default(),
+            );
             let status = value
                 .get("status")
                 .and_then(Value::as_str)

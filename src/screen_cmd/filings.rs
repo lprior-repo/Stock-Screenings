@@ -228,6 +228,7 @@ pub(super) fn review(
                     .copied()
             };
             let evidence = corroboration::Evidence {
+                primary: payload,
                 detail: lookup(
                     &Dataset::SecFilingDetail,
                     &format!("{}-index.json", f.accession),

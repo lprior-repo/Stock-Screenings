@@ -104,6 +104,7 @@ struct PublicScope {
     as_of: String,
     nasdaq_close_last: Option<rust_decimal::Decimal>,
     payloads: Vec<model::PayloadRef>,
+    attempts: Vec<model::FetchAttempt>,
     nasdaq_annuals: Vec<serde_json::Value>,
 }
 
@@ -120,13 +121,29 @@ impl PublicScope {
             if !needed {
                 continue;
             }
-            let mut candidates = self.payloads.iter().filter(|p| p.dataset == dataset);
+            // Failed attempts can retain a partial body for audit. Only a
+            // successful attempt can identify the body used for a figure.
+            let mut successful = self.attempts.iter().filter(|a| {
+                a.state == model::AttemptState::Success
+                    && a.dataset == dataset
+                    && a.subject.as_deref() == Some(self.ticker.as_str())
+            });
             let mismatch = || {
                 Error::Integrity(format!(
                     "missing or ambiguous Nasdaq evidence for {}",
                     self.ticker
                 ))
             };
+            let attempt = successful.next().ok_or_else(mismatch)?;
+            if successful.next().is_some() {
+                return Err(mismatch());
+            }
+            let mut candidates = self.payloads.iter().filter(|p| {
+                p.dataset == attempt.dataset
+                    && p.source == attempt.source
+                    && p.subject == attempt.subject
+                    && attempt.payload_hash.as_ref() == Some(&p.hash)
+            });
             let reference = candidates.next().ok_or_else(mismatch)?;
             if candidates.next().is_some() {
                 return Err(mismatch());
@@ -756,4 +773,73 @@ fn research(
         &json!({"questions":registry.questions,"securities":worksheets,"registry":q.registry_hash}),
     )?;
     Ok(required.len())
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use model::{AttemptState, Dataset, FetchAttempt, RawPayload};
+
+    #[test]
+    fn replay_accepts_only_the_body_bound_to_the_successful_nasdaq_attempt() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let mut archive = Archive::open(temp.path())?;
+        let source = "api.nasdaq.com/api/quote/ABC/historical";
+        let body = |bytes| {
+            RawPayload::new(
+                source,
+                Dataset::Prices,
+                Some("ABC".into()),
+                "2026-01-06T00:00:00Z",
+                bytes,
+            )
+        };
+        let prefix = body(b"{".to_vec())?;
+        let response = body(serde_json::to_vec(&json!({"status":{"rCode":200},"data":{
+            "symbol":"ABC","totalRecords":1,"tradesTable":{"headers":{"close":"Close/Last"},
+            "rows":[{"date":"01/05/2026","close":"$12.303"}]}
+        }}))?)?;
+        let mut bodies = BTreeMap::new();
+        for payload in [&prefix, &response] {
+            let hash = &payload.reference.hash;
+            bodies.insert(
+                hash.clone(),
+                archive.put(ArtifactKind::Note, hash, None, &payload.bytes)?,
+            );
+        }
+        let attempt = |payload: &RawPayload, state| FetchAttempt {
+            source: source.into(),
+            dataset: Dataset::Prices,
+            subject: Some("ABC".into()),
+            state,
+            payload_hash: Some(payload.reference.hash.clone()),
+            detail: String::new(),
+        };
+        let failed = attempt(&prefix, AttemptState::Failed);
+        let succeeded = attempt(&response, AttemptState::Success);
+        let mut public: PublicScope = serde_json::from_value(json!({
+            "ticker":"ABC","as_of":"2026-01-05","nasdaq_close_last":"12.303",
+            "nasdaq_annuals":[],"payloads":[prefix.reference,response.reference],
+            "attempts":[failed,succeeded]
+        }))?;
+        public.verify_figures(&archive, &bodies)?;
+        let mut wrong_source = succeeded.clone();
+        wrong_source.source.push('x');
+        let mut wrong_issuer = succeeded.clone();
+        wrong_issuer.subject = Some("OTHER".into());
+        for attempts in [
+            vec![failed],
+            vec![wrong_source],
+            vec![wrong_issuer],
+            vec![attempt(&prefix, AttemptState::Success), succeeded],
+        ] {
+            public.attempts = attempts;
+            if public.verify_figures(&archive, &bodies).is_ok() {
+                return Err(Error::Invalid(
+                    "unbound or ambiguous Nasdaq receipt accepted".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
 }

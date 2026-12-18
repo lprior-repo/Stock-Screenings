@@ -7,6 +7,9 @@ use std::io::{Cursor, Read};
 
 #[derive(Serialize)]
 pub(super) struct Evidence<'a> {
+    // Already bound to a successful attempt and exact SEC path in review().
+    #[serde(skip)]
+    pub primary: &'a PayloadRef,
     pub detail: Option<&'a PayloadRef>,
     pub directory: Option<&'a PayloadRef>,
     pub bundle: Option<&'a PayloadRef>,
@@ -282,6 +285,29 @@ fn reconciled_exhibit(report: &filing::Filing, index: &str) -> bool {
             .is_some_and(|f| report.links.first() == Some(f))
 }
 
+// A standalone HTML primary has no embedded filename. Use its successful
+// receipt only when its bytes match, and never override a conflicting name.
+fn legacy_primary_matches(
+    report: &filing::Filing,
+    f: &FilingEvidence,
+    primary: &PayloadRef,
+) -> bool {
+    let filename = primary.source.rsplit_once('/').map(|(_, file)| file);
+    primary.hash == report.sha256
+        && filename == Some(f.primary_document.as_str())
+        && report
+            .filename
+            .as_ref()
+            .is_none_or(|name| name == &f.primary_document)
+        && report
+            .accession
+            .as_ref()
+            .is_none_or(|acc| acc == &f.accession)
+        && report.report_period_end.is_some()
+        && report.report_period_end == f.report_date
+        && filing::fiscal_cover(&report.lines) == f.report_date
+}
+
 impl Evidence<'_> {
     pub(super) fn check(
         &self,
@@ -308,14 +334,15 @@ impl Evidence<'_> {
             return Ok(json!({"sources":self,"identity":false}));
         }
         if !f.form.starts_with("8-") {
-            if report.filename.as_ref() == Some(&f.primary_document)
-                && report.report_period_end.is_some()
-                && report.report_period_end == f.report_date
-                && filing::fiscal_cover(&report.lines) == f.report_date
-                && report
-                    .issues
-                    .remove("expected issuer CIK cannot be verified from document")
+            const MISSING_CIK: &str = "expected issuer CIK cannot be verified from document";
+            if report.issues.contains(MISSING_CIK)
+                && legacy_primary_matches(report, f, self.primary)
+                && (report.filename.is_some()
+                    || !submission
+                        .windows(b"<DOCUMENT>".len())
+                        .any(|w| w == b"<DOCUMENT>"))
             {
+                report.issues.remove(MISSING_CIK);
                 report.alerts.insert("Legacy primary. Issuer verified from SEC accession detail and indexed primary filename. Fiscal period confirmed on the cover.".into());
             }
             let mut instance = None;
@@ -445,6 +472,58 @@ impl Evidence<'_> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn standalone_annual_requires_matching_receipt_and_fiscal_cover() -> Result<()> {
+        let mut f = FilingEvidence {
+            form: "10-K".into(),
+            accession: "0000000001-26-000001".into(),
+            filing_date: "2026-01-04".into(),
+            report_date: Some("2025-12-31".into()),
+            primary_document: "annual.htm".into(),
+            items: None,
+            amended_annual: false,
+            non_reliance: false,
+        };
+        let bytes = b"<html><body><p>For the fiscal year ended December 31, 2025</p><p>Item 1. Business</p></body></html>";
+        let mut report = filing::parse(bytes, Some("10-K"), Some("0000000001"), None)?;
+        let mut receipt = model::RawPayload::new(
+            "sec/Archives/edgar/data/1/000000000126000001/annual.htm",
+            Dataset::AnnualReport,
+            Some("cik:0000000001".into()),
+            "2026-01-05T00:00:00Z",
+            bytes.to_vec(),
+        )?
+        .reference;
+        if report.filename.is_some()
+            || !report
+                .issues
+                .contains("expected issuer CIK cannot be verified from document")
+            || !legacy_primary_matches(&report, &f, &receipt)
+        {
+            return Err(Error::Invalid(
+                "matching standalone primary rejected".into(),
+            ));
+        }
+        let reject = |r: &filing::Filing, f: &FilingEvidence, p: &PayloadRef| -> Result<()> {
+            if legacy_primary_matches(r, f, p) {
+                return Err(Error::Invalid("conflicting primary accepted".into()));
+            }
+            Ok(())
+        };
+        report.filename = Some("other.htm".into());
+        reject(&report, &f, &receipt)?;
+        report.filename = None;
+        f.report_date = Some("2024-12-31".into());
+        reject(&report, &f, &receipt)?;
+        f.report_date = Some("2025-12-31".into());
+        receipt.source.push('x');
+        reject(&report, &f, &receipt)?;
+        receipt.source.pop();
+        receipt.hash.clear();
+        reject(&report, &f, &receipt)?;
+        Ok(())
+    }
 
     #[test]
     fn detail_rejects_withdrawals_other_filers_and_wrong_periods() {

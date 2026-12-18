@@ -83,7 +83,8 @@ enum Command {
         /// Require a cached supplement for every unresolved accession in this prior review.
         #[arg(long)]
         require_supplement: Option<PathBuf>,
-        /// Prior decisions selecting headers, submission histories and inline exhibit sets. Requires fetch-notices.
+        /// Prior decisions selecting headers, submission histories and inline exhibit sets.
+        /// Indexed 4.02 notices always block candidates. Run fetch-notices to include their text.
         #[arg(long,requires_all=["submissions","require_supplement","master_index"])]
         corroborate: Option<PathBuf>,
         /// SEC submissions ZIP whose digest matches the archived snapshot.

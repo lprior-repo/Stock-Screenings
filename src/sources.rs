@@ -1272,6 +1272,7 @@ pub fn acquire_full_us_live_staged(
         )?;
         series
     };
+    free::verify_splits(&mut collector, &mut security_work, config.as_of)?;
     let macro_summary = macro_valuation::evaluate_macro_triggers(
         &macro_series,
         config.as_of,

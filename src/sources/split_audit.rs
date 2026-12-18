@@ -618,6 +618,59 @@ mod interval_tests {
         }
     }
     #[test]
+    fn merged_sec_receipts_can_veto_otherwise_verified_split_coverage() -> Result<()> {
+        use crate::sources::{entities::SecurityWork, free};
+        for (ratio, complete) in [(4, true), (3, false)] {
+            let mut sec = example();
+            sec.split_history_coverage = Some(SplitHistoryCoverage {
+                from_date: Some("2020-01-01".into()),
+                through_date: "2020-12-31".into(),
+                complete: true,
+                source: SOURCE.into(),
+                limitation: None,
+            });
+            let facts = json!({"cik":1,"facts":{"us-gaap":{
+                "StockholdersEquityNoteStockSplitConversionRatio1":{"units":{"pure":[
+                    {"val":ratio,"end":"2020-08-28","filed":"2020-10-30","accn":"abc"}
+                ]}}
+            }}});
+            let mut issuer = Collector::new(1, None);
+            issuer.record_preloaded(
+                crate::model::RawPayload::new(
+                    "sec/fixture",
+                    Dataset::SecCompanyFacts,
+                    Some(sec.issuer_id.clone()),
+                    "2020-12-31T12:00:00Z",
+                    serde_json::to_vec(&facts)?,
+                )?,
+                "SEC test",
+            )?;
+            let mut combined = Collector::new(1, None);
+            combined.merge(issuer)?;
+            let mut work = SecurityWork::new(sec);
+            free::verify_splits(&mut combined, std::slice::from_mut(&mut work), "2020-12-31")?;
+            if work
+                .security
+                .split_history_coverage
+                .as_ref()
+                .map(|c| c.complete)
+                != Some(complete)
+                || work.security.usd_price_per_share().is_some() != complete
+                || combined
+                    .gaps
+                    .iter()
+                    .any(|g| g.code == "split_sec_review" && g.subject.as_deref() == Some("TEST"))
+                    == complete
+            {
+                return Err(crate::error::Error::Invalid(
+                    "issuer split veto missing or spurious".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn day_before_action_and_month_end_have_different_bases() {
         let mut sec = example();
         let chart = json!({"chart":{"error":null,"result":[{

@@ -227,6 +227,18 @@ fn inline(
     let physical_and_intangible = field == "capitalExpenditure"
         && fact.start_date.is_some()
         && matches!(tags.as_slice(), [a,b] if a=="PaymentsToAcquireIntangibleAssets" && b=="PaymentsToAcquirePropertyPlantAndEquipment");
+    if field == "totalDebt"
+        && let [tag] = tags.as_slice()
+    {
+        // A directly reported total is an instant, never a maturity component.
+        if fact.start_date.is_some()
+            || fact.unit != "USD"
+            || !super::super::companyfacts::DIRECT_DEBT.contains(&tag.as_str())
+        {
+            return None;
+        }
+        return inline_concept(doc, cik, end, field, fact, tag);
+    }
     if field == "totalDebt" || physical_and_intangible {
         // Reproduce only known additive mappings, never a total plus its components.
         if (!physical_and_intangible && (!additive_debt(tags) || fact.start_date.is_some()))
@@ -793,6 +805,70 @@ mod tests {
         assert!(
             precise_amount(&[(Decimal::from(6650000000_i64), "tie", Some("-6")), coarse]).is_none()
         );
+    }
+
+    #[test]
+    fn direct_debt_requires_a_consolidated_usd_instant_and_an_aggregate() -> Result<()> {
+        for tag in [
+            "DebtLongtermAndShorttermCombinedAmount",
+            "DebtAndCapitalLeaseObligations",
+            "LongTermDebtNoncurrent",
+            "CommercialPaper",
+            "ShortTermBorrowings",
+            "LongTermDebtCurrent",
+        ] {
+            let text = format!(
+                r#"<html xmlns:i="http://www.xbrl.org/2003/instance" xmlns:d="http://xbrl.org/2006/xbrldi">
+            <i:context id="fy"><i:entity><i:identifier scheme="http://www.sec.gov/CIK">123</i:identifier></i:entity>
+            <i:period><i:instant>2025-12-31</i:instant></i:period></i:context>
+            <i:unit id="usd"><i:measure>iso4217:USD</i:measure></i:unit>
+            <ix:nonFraction name="us-gaap:{tag}" contextRef="fy" unitRef="usd">13</ix:nonFraction></html>"#
+            );
+            let mut fact = SecFactValue {
+                amount: Some(Decimal::from(13)),
+                state: SecFactState::Value,
+                concepts: vec![tag.into()],
+                unit: "USD".into(),
+                locations: vec![format!("/facts/us-gaap/{tag}/units/USD/0")],
+                start_date: None,
+                reason: None,
+                transformations: vec![],
+            };
+            let check = |xml: &str, fact: &SecFactValue| -> Result<_> {
+                Ok(inline(
+                    &parse_ixbrl(xml.as_bytes())?,
+                    "123",
+                    "2025-12-31",
+                    "totalDebt",
+                    fact,
+                ))
+            };
+            let expected = matches!(
+                tag,
+                "DebtLongtermAndShorttermCombinedAmount" | "DebtAndCapitalLeaseObligations"
+            )
+            .then(|| (Decimal::from(13), "fy".to_owned()));
+            if check(&text, &fact)? != expected {
+                return Err(Error::Invalid(format!("wrong total debt for {tag}")));
+            }
+            for member in [
+                r#"<d:explicitMember dimension="abc:Axis">abc:Member</d:explicitMember>"#,
+                r#"<d:typedMember dimension="abc:Axis"/>"#,
+            ] {
+                let segment = text.replace(
+                    "</i:entity>",
+                    &format!("<i:segment>{member}</i:segment></i:entity>"),
+                );
+                if check(&segment, &fact)?.is_some() {
+                    return Err(Error::Invalid("segment was consolidated".into()));
+                }
+            }
+            fact.start_date = Some("2025-01-01".into());
+            if check(&text, &fact)?.is_some() {
+                return Err(Error::Invalid("duration debt accepted".into()));
+            }
+        }
+        Ok(())
     }
 
     #[test]

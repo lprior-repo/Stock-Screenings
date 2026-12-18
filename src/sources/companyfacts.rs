@@ -29,6 +29,11 @@ mod documents;
 mod normalized;
 mod successor;
 
+pub(super) const DIRECT_DEBT: &[&str] = &[
+    "DebtLongtermAndShorttermCombinedAmount",
+    "DebtAndCapitalLeaseObligations",
+];
+
 pub use successor::{
     XOM_PREDECESSOR_CIK, XOM_SUCCESSION_DATE, XOM_SUCCESSOR_CIK, XOM_SUCCESSOR_QUARTER_PATH,
     XomPredecessorEvidence, map_xom_successor_history,

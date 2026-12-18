@@ -1,6 +1,6 @@
 # Annual filing evidence review
 
-**Superseded by the [annual recheck and 8-K holds](annual-recheck.md).** Use the newer watchlist for screening. This record preserves the input to that review.
+**Superseded by the [annual recheck and 8-K holds](annual-recheck.md).** The historical watchlist below predates mandatory Item 4.02 checks. Regenerate candidates with the current resolver before screening. This record preserves the input to that review.
 
 We rechecked **2,263 issuer and accession pairs**, including the entire [prior open queue](annual-review.md) of 829 rows. **312 more rows passed**. All 444 previous passes held.
 
