@@ -674,18 +674,18 @@ mod tests {
             "Class A Common Stock",
             text,
         ))?;
-        assert!(cover.complete);
+        check!(cover.complete);
         let listed = cover
             .classes
             .iter()
             .find(|class| class.ticker.as_deref() == Some("STK"))
             .ok_or_else(|| Error::Integrity("missing proven class listing".into()))?;
-        assert_eq!(listed.shares, Decimal::from(1_000));
-        assert_eq!(listed.shares_as_of, COVER_DATE);
-        assert_eq!(listed.member, CLASS_A);
-        assert_eq!(listed.locations.len(), 3);
-        assert!(cover.sole_outstanding_common().is_none());
-        assert_eq!(
+        check_eq!(listed.shares, Decimal::from(1_000));
+        check_eq!(listed.shares_as_of, COVER_DATE);
+        check_eq!(listed.member, CLASS_A);
+        check_eq!(listed.locations.len(), 3);
+        check!(cover.sole_outstanding_common().is_none());
+        check_eq!(
             cover.parity.map(|proof| proof.members),
             Some(vec![CLASS_A.into(), CLASS_B.into()])
         );
@@ -701,9 +701,9 @@ mod tests {
             "Class A Common Stock",
             pending,
         ))?;
-        assert!(cover.complete);
-        assert!(cover.parity.is_none());
-        assert_eq!(
+        check!(cover.complete);
+        check!(cover.parity.is_none());
+        check_eq!(
             cover
                 .sole_outstanding_common()
                 .and_then(|(_, fact)| fact.amount),
@@ -711,8 +711,8 @@ mod tests {
         );
         let unresolved =
             extract_cover(html_cover("250", "ixt:num-dot-decimal", "Common Stock", ""))?;
-        assert!(!unresolved.complete);
-        assert!(
+        check!(!unresolved.complete);
+        check!(
             unresolved
                 .classes
                 .iter()
@@ -724,7 +724,7 @@ mod tests {
                 "<xbrli:identifier>0000000002</xbrli:identifier>",
             ),
         )?;
-        assert!(foreign.classes.is_empty());
+        check!(foreign.classes.is_empty());
         Ok(())
     }
 }

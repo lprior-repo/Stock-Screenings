@@ -409,24 +409,28 @@ mod tests {
     use super::*;
     use crate::model::{Dataset, RawPayload};
 
-    fn payload(source: &str, subject: &str, body: &str) -> RawPayload {
-        RawPayload::new(
+    fn payload(
+        source: &str,
+        subject: &str,
+        body: &str,
+    ) -> std::result::Result<RawPayload, Box<dyn std::error::Error>> {
+        Ok(RawPayload::new(
             source,
             Dataset::Prices,
             Some(subject.into()),
             "2026-12-07T00:00:00Z",
             body.as_bytes().to_vec(),
-        )
-        .expect("valid local fixture")
+        )?)
     }
 
     const PRICES: &str = r#"[{"date":"2020-08-28","open":504.05,"high":505.77,"low":498.31,"close":499.23,"adjusted_close":120.8638,"volume":187629916},{"date":"2020-08-31","open":127.58,"high":131,"low":126,"close":129.04,"adjusted_close":124.9626,"volume":225702688}]"#;
     const SPLITS: &str = r#"[{"date":"2014-06-09","split":"7.000000/1.000000"},{"date":"2020-08-31","split":"4.000000/1.000000"}]"#;
 
     #[test]
-    fn archived_aapl_control_uses_raw_close_and_exact_split_fields() {
-        let price = payload("eodhd:eod", "AAPL", PRICES);
-        let split = payload("eodhd:splits", "AAPL", SPLITS);
+    fn archived_aapl_control_uses_raw_close_and_exact_split_fields()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let price = payload("eodhd:eod", "AAPL", PRICES)?;
+        let split = payload("eodhd:splits", "AAPL", SPLITS)?;
         let parsed = parse_market_data(
             &price,
             Some(&split),
@@ -434,41 +438,46 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             Some("2014-01-01"),
-        )
-        .expect("parse archived control");
-        assert_eq!(parsed.requested_symbol, "AAPL");
-        assert_eq!(parsed.provider_symbol, None);
-        assert_eq!(parsed.provider_request_symbol.as_deref(), Some("AAPL.US"));
+        )?;
+        check_eq!(parsed.requested_symbol, "AAPL");
+        check_eq!(parsed.provider_symbol, None);
+        check_eq!(parsed.provider_request_symbol.as_deref(), Some("AAPL.US"));
         let PriceEvidence::Observed(observed) = parsed.price else {
-            panic!("expected raw close");
+            return Err(std::io::Error::other("expected raw close").into());
         };
-        assert_eq!(observed.close.to_string(), "129.04");
-        assert_eq!(observed.date, "2020-08-31");
-        assert_eq!(observed.currency.as_deref(), Some("USD"));
-        assert_eq!(
+        check_eq!(observed.close.to_string(), "129.04");
+        check_eq!(observed.date, "2020-08-31");
+        check_eq!(observed.currency.as_deref(), Some("USD"));
+        check_eq!(
             observed.currency_basis,
             CurrencyBasis::ExplicitUsMarketSuffix
         );
-        assert_eq!(observed.adjustment, AdjustmentBasis::RawProviderField);
-        assert!(observed.raw_usd_close_usable);
-        assert_eq!(observed.json_pointer, "/1/close");
-        assert_eq!(parsed.split_events.len(), 2);
-        let event = parsed.split_events[1].clone();
-        assert_eq!(event.date, "2020-08-31");
-        assert_eq!(event.numerator, Decimal::from(4));
-        assert_eq!(event.denominator, Decimal::ONE);
-        assert_eq!(event.share_multiplier, Decimal::from(4));
-        assert_eq!(event.numerator_pointer, "/1/split");
-        assert!(!parsed.split_coverage.complete);
-        let split_only = parse_splits(&split, "AAPL.US", "2020-08-31", Some("2014-01-01"))
-            .expect("independent split parse");
-        assert_eq!(split_only.split_events.len(), 2);
-        assert!(!split_only.coverage.complete);
+        check_eq!(observed.adjustment, AdjustmentBasis::RawProviderField);
+        check!(observed.raw_usd_close_usable);
+        check_eq!(observed.json_pointer, "/1/close");
+        check_eq!(parsed.split_events.len(), 2);
+        let event = parsed
+            .split_events
+            .get(1)
+            .ok_or_else(|| std::io::Error::other("missing split_events"))?
+            .clone();
+        check_eq!(event.date, "2020-08-31");
+        check_eq!(event.numerator, Decimal::from(4));
+        check_eq!(event.denominator, Decimal::ONE);
+        check_eq!(event.share_multiplier, Decimal::from(4));
+        check_eq!(event.numerator_pointer, "/1/split");
+        check!(!parsed.split_coverage.complete);
+        let split_only = parse_splits(&split, "AAPL.US", "2020-08-31", Some("2014-01-01"))?;
+        check_eq!(split_only.split_events.len(), 2);
+        check!(!split_only.coverage.complete);
+
+        Ok(())
     }
 
     #[test]
-    fn preserves_raw_pre_split_close_separately_from_adjusted_close() {
-        let price = payload("eodhd:eod", "AAPL", PRICES);
+    fn preserves_raw_pre_split_close_separately_from_adjusted_close()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let price = payload("eodhd:eod", "AAPL", PRICES)?;
         let parsed = parse_market_data(
             &price,
             None,
@@ -476,23 +485,25 @@ mod tests {
             "2020-08-28",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("parse raw close");
+        )?;
         let PriceEvidence::Observed(observed) = parsed.price else {
-            panic!("expected raw close");
+            return Err(std::io::Error::other("expected raw close").into());
         };
-        assert_eq!(observed.close.to_string(), "499.23");
-        assert_eq!(observed.json_pointer, "/0/close");
-        assert_ne!(observed.close.to_string(), "120.8638");
+        check_eq!(observed.close.to_string(), "499.23");
+        check_eq!(observed.json_pointer, "/0/close");
+        check_ne!(observed.close.to_string(), "120.8638");
+
+        Ok(())
     }
 
     #[test]
-    fn maps_eodhd_demo_or_restricted_body_to_typed_unavailable() {
+    fn maps_eodhd_demo_or_restricted_body_to_typed_unavailable()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let restricted = payload(
             "eodhd:eod",
             "AAPL",
             "Forbidden. Please contact support@eodhistoricaldata.com",
-        );
+        )?;
         let parsed = parse_market_data(
             &restricted,
             None,
@@ -500,16 +511,18 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("provider restriction is typed");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::CredentialsRequired)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn latest_invalid_or_conflicting_close_is_not_replaced_by_stale_price() {
+    fn latest_invalid_or_conflicting_close_is_not_replaced_by_stale_price()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         for (body, expected) in [
             (
                 r#"[{"date":"2020-08-28","close":499.23},{"date":"2020-08-31","close":0}]"#,
@@ -520,7 +533,7 @@ mod tests {
                 UnavailableReason::ConflictingPriceRows,
             ),
         ] {
-            let price = payload("eodhd:eod", "AAPL", body);
+            let price = payload("eodhd:eod", "AAPL", body)?;
             let parsed = parse_market_data(
                 &price,
                 None,
@@ -528,18 +541,19 @@ mod tests {
                 "2020-08-31",
                 RequestedAdjustment::Raw,
                 None,
-            )
-            .expect("unavailable close is typed");
-            assert_eq!(parsed.price, PriceEvidence::Unavailable(expected));
+            )?;
+            check_eq!(parsed.price, PriceEvidence::Unavailable(expected));
         }
+
+        Ok(())
     }
 
     #[test]
-    fn requires_exact_requested_date_and_binds_currency_to_selected_row() {
-        let price = payload("eodhd:eod", "AAPL", PRICES);
-        let weekend = parse_price(&price, "AAPL.US", "2020-08-30", RequestedAdjustment::Raw)
-            .expect("prior close is not exact as-of evidence");
-        assert_eq!(
+    fn requires_exact_requested_date_and_binds_currency_to_selected_row()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let price = payload("eodhd:eod", "AAPL", PRICES)?;
+        let weekend = parse_price(&price, "AAPL.US", "2020-08-30", RequestedAdjustment::Raw)?;
+        check_eq!(
             weekend.price,
             PriceEvidence::Unavailable(UnavailableReason::NoExactPriceForAsOf)
         );
@@ -548,37 +562,39 @@ mod tests {
             "eodhd:eod",
             "AAPL",
             r#"[{"date":"2020-08-28","close":499.23,"currency":"USD"},{"date":"2020-08-31","close":129.04,"currency":"CAD"}]"#,
-        );
+        )?;
         let selected = parse_price(
             &inconsistent_currency,
             "AAPL.US",
             "2020-08-31",
             RequestedAdjustment::Raw,
-        )
-        .expect("latest row currency retained");
+        )?;
         let PriceEvidence::Observed(price) = selected.price else {
-            panic!("raw numeric price should be retained");
+            return Err(std::io::Error::other("raw numeric price should be retained").into());
         };
-        assert_eq!(price.currency.as_deref(), Some("CAD"));
-        assert!(!price.raw_usd_close_usable);
-        assert_eq!(
+        check_eq!(price.currency.as_deref(), Some("CAD"));
+        check!(!price.raw_usd_close_usable);
+        check_eq!(
             price.withheld_reason,
             Some(UnavailableReason::UnsupportedCurrency)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn exact_duplicate_prices_and_splits_are_idempotent() {
+    fn exact_duplicate_prices_and_splits_are_idempotent()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let price = payload(
             "eodhd:eod",
             "AAPL",
             r#"[{"date":"2020-08-31","close":129.04},{"date":"2020-08-31","close":129.040}]"#,
-        );
+        )?;
         let split = payload(
             "eodhd:splits",
             "AAPL",
             r#"[{"date":"2020-08-31","split":"4/1"},{"date":"2020-08-31","split":"4.0/1.0"}]"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &price,
             Some(&split),
@@ -586,42 +602,46 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("identical duplicates deduplicate");
-        assert!(matches!(parsed.price, PriceEvidence::Observed(_)));
-        assert_eq!(parsed.split_events.len(), 1);
-        assert_eq!(parsed.split_status, SplitEvidenceStatus::EventsObserved);
+        )?;
+        check!(matches!(parsed.price, PriceEvidence::Observed(_)));
+        check_eq!(parsed.split_events.len(), 1);
+        check_eq!(parsed.split_status, SplitEvidenceStatus::EventsObserved);
+
+        Ok(())
     }
 
     #[test]
-    fn conflicting_split_rows_are_withheld_and_empty_is_not_no_splits() {
+    fn conflicting_split_rows_are_withheld_and_empty_is_not_no_splits()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let conflict = payload(
             "eodhd:splits",
             "AAPL",
             r#"[{"date":"2020-08-31","split":"4/1"},{"date":"2020-08-31","split":"3/1"}]"#,
-        );
-        let (events, status, coverage) = parse_split_rows(&conflict, "AAPL.US", "2020-08-31", None)
-            .expect("split conflict status");
-        assert!(events.is_empty());
-        assert_eq!(status, SplitEvidenceStatus::ConflictingRows);
-        assert!(!coverage.complete);
-
-        let empty = payload("eodhd:splits", "AAPL", "[]");
+        )?;
         let (events, status, coverage) =
-            parse_split_rows(&empty, "AAPL.US", "2020-08-31", None).expect("empty split history");
-        assert!(events.is_empty());
-        assert_eq!(status, SplitEvidenceStatus::NoEventsObservedCoverageUnknown);
-        assert!(!coverage.complete);
+            parse_split_rows(&conflict, "AAPL.US", "2020-08-31", None)?;
+        check!(events.is_empty());
+        check_eq!(status, SplitEvidenceStatus::ConflictingRows);
+        check!(!coverage.complete);
+
+        let empty = payload("eodhd:splits", "AAPL", "[]")?;
+        let (events, status, coverage) = parse_split_rows(&empty, "AAPL.US", "2020-08-31", None)?;
+        check!(events.is_empty());
+        check_eq!(status, SplitEvidenceStatus::NoEventsObservedCoverageUnknown);
+        check!(!coverage.complete);
+
+        Ok(())
     }
 
     #[test]
-    fn invalid_dates_ratios_and_paid_error_bodies_are_handled_without_float_conversion() {
+    fn invalid_dates_ratios_and_paid_error_bodies_are_handled_without_float_conversion()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let invalid_date = payload(
             "eodhd:eod",
             "AAPL",
             r#"[{"date":"2020-02-31","close":123}]"#,
-        );
-        assert!(
+        )?;
+        check!(
             parse_market_data(
                 &invalid_date,
                 None,
@@ -637,11 +657,10 @@ mod tests {
             "eodhd:splits",
             "AAPL",
             r#"[{"date":"2020-08-31","split":"4/0"}]"#,
-        );
-        let (events, status, _) =
-            parse_split_rows(&invalid_split, "AAPL.US", "2020-08-31", None).expect("bad ratio");
-        assert!(events.is_empty());
-        assert_eq!(
+        )?;
+        let (events, status, _) = parse_split_rows(&invalid_split, "AAPL.US", "2020-08-31", None)?;
+        check!(events.is_empty());
+        check_eq!(
             status,
             SplitEvidenceStatus::Unavailable(UnavailableReason::InvalidSplitRow)
         );
@@ -650,7 +669,7 @@ mod tests {
             "eodhd:eod",
             "AAPL",
             r#"{"code":403,"message":"Payment required: send an API key"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &paid,
             None,
@@ -658,11 +677,12 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("paid entitlement reason");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::PaidEntitlementRequired)
         );
+
+        Ok(())
     }
 }

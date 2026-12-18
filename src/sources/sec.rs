@@ -999,26 +999,26 @@ mod annual_selection_tests {
             )
         };
         for form in ["8-K", "8-K/A"] {
-            assert!(request(form, "2025-12-14")?.is_none());
-            assert!(request(form, "2026-12-16")?.is_none());
+            check!(request(form, "2025-12-14")?.is_none());
+            check!(request(form, "2026-12-16")?.is_none());
             let row = request(form, "2025-12-15")?
                 .ok_or_else(|| crate::error::Error::Invalid("8-K missing".into()))?;
-            assert_eq!(row.dataset, Dataset::CurrentReport);
-            assert_eq!(
+            check_eq!(row.dataset, Dataset::CurrentReport);
+            check_eq!(
                 row.source(false),
                 "sec/Archives/edgar/data/123456/000012345625000001/0000123456-25-000001.txt"
             );
         }
-        assert_eq!(
+        check_eq!(
             request("10-K/A", "2018-02-23")?.map(|r| r.dataset),
             Some(Dataset::AnnualReportAmendment)
         );
-        assert_eq!(
+        check_eq!(
             request("10-KT", "2018-02-23")?.map(|r| r.dataset),
             Some(Dataset::AnnualReport)
         );
-        assert!(request("10-K", "2027-01-01")?.is_none());
-        assert!(request("10-Q", "2026-06-01")?.is_none());
+        check!(request("10-K", "2027-01-01")?.is_none());
+        check!(request("10-Q", "2026-06-01")?.is_none());
         Ok(())
     }
 
@@ -1038,7 +1038,8 @@ mod annual_selection_tests {
     }
 
     #[test]
-    fn same_day_original_and_amendment_pair_selects_original_body() {
+    fn same_day_original_and_amendment_pair_selects_original_body()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut indexed = documents(vec![
             filing(
                 "10-K",
@@ -1054,16 +1055,22 @@ mod annual_selection_tests {
             ),
         ]);
         select_annual(&mut indexed);
-        assert_eq!(
+        check_eq!(
             indexed.annual.as_ref().map(|doc| doc.accession.as_str()),
             Some("0000002488-26-000018")
         );
-        assert_eq!(indexed.annual_amendments.len(), 1);
-        assert_eq!(
-            indexed.annual_amendments[0].accession,
+        check_eq!(indexed.annual_amendments.len(), 1);
+        check_eq!(
+            indexed
+                .annual_amendments
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing annual_amendments"))?
+                .accession,
             "0000002488-26-000021"
         );
-        assert!(indexed.annual_selection_issue.is_none());
+        check!(indexed.annual_selection_issue.is_none());
+
+        Ok(())
     }
 
     #[test]
@@ -1212,7 +1219,7 @@ mod current_report_tests {
     fn missing_current_report_items_prevents_history_certification() -> crate::error::Result<()> {
         let payload = submissions("8-K", serde_json::Value::Null)?;
         let indexed = index(&payload, "0000000001", "2026-01-02", "2025-01-01")?;
-        assert!(!indexed.history_complete);
+        check!(!indexed.history_complete);
         Ok(())
     }
 
@@ -1221,12 +1228,12 @@ mod current_report_tests {
     -> crate::error::Result<()> {
         let payload = submissions("8-K", serde_json::json!("2.02,9.01"))?;
         let latest = index(&payload, "0000000001", "2025-06-30", "2024-01-01")?;
-        assert_eq!(
+        check_eq!(
             latest.filings.first().and_then(|f| f.items.as_deref()),
             Some("2.02,9.01")
         );
         let earlier = index(&payload, "0000000001", "2024-12-31", "2024-01-01")?;
-        assert!(earlier.filings.is_empty());
+        check!(earlier.filings.is_empty());
         Ok(())
     }
 
@@ -1234,7 +1241,7 @@ mod current_report_tests {
     fn amended_current_report_item_402_is_retained() -> crate::error::Result<()> {
         let payload = submissions("8-K/A", serde_json::Value::String("4.02".into()))?;
         let indexed = index(&payload, "0000000001", "2026-01-02", "2025-01-01")?;
-        assert!(indexed.filings.iter().any(|filing| filing.non_reliance));
+        check!(indexed.filings.iter().any(|filing| filing.non_reliance));
         Ok(())
     }
 }
@@ -1283,12 +1290,12 @@ mod history_coverage_tests {
             file("2000-01-01", "2010-01-01"),
             file("2010-01-02", "2020-06-01"),
         ];
-        assert!(!history_coverage("2000-01-01", Some("2021-01-01"), &short)?);
+        check!(!history_coverage("2000-01-01", Some("2021-01-01"), &short)?);
         let gapped = [
             file("2000-01-01", "2010-01-01"),
             file("2010-01-03", "2030-01-01"),
         ];
-        assert!(!history_coverage(
+        check!(!history_coverage(
             "2000-01-01",
             Some("2021-01-01"),
             &gapped
@@ -1297,7 +1304,7 @@ mod history_coverage_tests {
             file("2000-01-01", "2010-01-01"),
             file("2010-01-02", "2030-01-01"),
         ];
-        assert!(history_coverage(
+        check!(history_coverage(
             "2000-01-01",
             Some("2021-01-01"),
             &contiguous

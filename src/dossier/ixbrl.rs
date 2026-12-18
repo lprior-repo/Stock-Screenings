@@ -1156,8 +1156,8 @@ mod tests {
         <ix:nonNumeric name="dei:AmendmentFlag" format="t:fixed-false" xsi:nil="true"/>
         </div>"#,
         )?;
-        assert_eq!(d.facts.first().map(|f| f.text.as_str()), Some("THE"));
-        assert_eq!(
+        check_eq!(d.facts.first().map(|f| f.text.as_str()), Some("THE"));
+        check_eq!(
             d.facts
                 .iter()
                 .map(IxbrlFact::amendment_flag)
@@ -1367,28 +1367,29 @@ mod tests {
     }
 
     #[test]
-    fn explicit_and_typed_dimensions_are_recorded_sorted() {
+    fn explicit_and_typed_dimensions_are_recorded_sorted()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let doc = ok(
             r#"<xbrli:context id="c_DIM"><xbrli:entity><xbrli:identifier scheme="s">1</xbrli:identifier><xbrli:segment><xbrldi:explicitMember dimension="us-gaap:StatementBusinessSegmentsAxis">abc:WidgetMember</xbrldi:explicitMember><xbrldi:explicitMember dimension="abc:Axis">abc:AMember</xbrldi:explicitMember><xbrldi:typedMember dimension="abc:Typed"><abc:Code>X</abc:Code></xbrldi:typedMember></xbrli:segment></xbrli:entity><xbrli:period><xbrli:instant>2024-06-30</xbrli:instant></xbrli:period></xbrli:context>"#,
         );
-        let Some(ctx) = doc.contexts.get("c_DIM") else {
-            return assert!(false, "c_DIM missing");
-        };
-        assert_eq!(ctx.entity_scheme, "s");
-        assert_eq!(ctx.entity_id, "1");
-        assert!(ctx.has_typed_dimension);
+        let ctx = doc.contexts.get("c_DIM").ok_or("c_DIM missing")?;
+        check_eq!(ctx.entity_scheme, "s");
+        check_eq!(ctx.entity_id, "1");
+        check!(ctx.has_typed_dimension);
         let axes: Vec<(&str, &str)> = ctx
             .dimensions
             .iter()
             .map(|d| (d.axis.as_str(), d.member.as_str()))
             .collect();
-        assert_eq!(
+        check_eq!(
             axes,
             [
                 ("abc:Axis", "abc:AMember"),
                 ("us-gaap:StatementBusinessSegmentsAxis", "abc:WidgetMember")
             ]
         );
+
+        Ok(())
     }
 
     #[test]

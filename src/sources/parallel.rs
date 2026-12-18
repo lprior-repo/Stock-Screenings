@@ -186,7 +186,7 @@ mod tests {
         let policy: Policy = toml::from_str(include_str!("../../policy.toml"))?;
         let mut provider = Provider::live_free(&policy);
         let mut collector = Collector::new(1, None);
-        assert!(matches!(
+        check!(matches!(
             collect(
                 &mut provider,
                 &mut collector,
@@ -218,9 +218,9 @@ mod tests {
                 Ok(job)
             },
         )?;
-        assert_eq!(out, vec![0, 1, 2]);
+        check_eq!(out, vec![0, 1, 2]);
         let details: Vec<_> = collector.gaps.iter().map(|g| g.detail.as_str()).collect();
-        assert_eq!(details, vec!["job-0", "job-1", "job-2"]);
+        check_eq!(details, vec!["job-0", "job-1", "job-2"]);
 
         // Failing worker retains completed contiguous + failing-job forensic evidence.
         let mut partial = Collector::new(1, None);
@@ -243,8 +243,8 @@ mod tests {
                 Ok(job)
             },
         );
-        assert!(failed.is_err());
-        assert!(partial.gaps.iter().any(|g| g.detail == "job-2"));
+        check!(failed.is_err());
+        check!(partial.gaps.iter().any(|g| g.detail == "job-2"));
         Ok(())
     }
 
@@ -275,9 +275,9 @@ mod tests {
                 Ok(job)
             },
         );
-        assert!(result.is_err());
+        check!(result.is_err());
         let details: Vec<_> = collector.gaps.iter().map(|g| g.detail.as_str()).collect();
-        assert_eq!(details, vec!["job-0", "job-1", "job-2"]);
+        check_eq!(details, vec!["job-0", "job-1", "job-2"]);
         Ok(())
     }
 }

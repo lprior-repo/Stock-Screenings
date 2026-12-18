@@ -2080,14 +2080,8 @@ mod tests {
         payload: &RawPayload,
         filings: &[FilingEvidence],
         as_of: &str,
-    ) -> Option<CompanyFactsAnnualMappings> {
-        match map_companyfacts_annual(payload, CIK, filings, as_of) {
-            Ok(mapping) => Some(mapping),
-            Err(error) => {
-                assert!(false, "mapper error: {error}");
-                None
-            }
-        }
+    ) -> crate::error::Result<CompanyFactsAnnualMappings> {
+        map_companyfacts_annual(payload, CIK, filings, as_of)
     }
 
     fn value<'a>(
@@ -2150,7 +2144,7 @@ mod tests {
         let unverified = value(&mapped, PERIOD, "weightedAverageShsOutDil").ok_or_else(|| {
             crate::error::Error::Integrity("share conflict record is missing".into())
         })?;
-        assert_eq!(unverified.state, SecFactState::Conflict);
+        check_eq!(unverified.state, SecFactState::Conflict);
         let html = format!(
             r#"<xbrli:context id="context"><xbrli:entity><xbrli:identifier>1</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:startDate>{START}</xbrli:startDate><xbrli:endDate>{PERIOD}</xbrli:endDate></xbrli:period></xbrli:context>
                 <h1>Consolidated Statement of Income</h1><table><tr><td>In millions, except per share data</td></tr>
@@ -2169,14 +2163,14 @@ mod tests {
         let normalized = value(&verified, PERIOD, "weightedAverageShsOutDil").ok_or_else(|| {
             crate::error::Error::Integrity("verified share record is missing".into())
         })?;
-        assert_eq!(normalized.amount, Some(Decimal::from(716_400_000)));
-        assert!(
+        check_eq!(normalized.amount, Some(Decimal::from(716_400_000)));
+        check!(
             normalized
                 .transformations
                 .iter()
                 .any(|step| step.contains(&correct.reference.hash))
         );
-        assert!(normalized.locations.iter().any(|location| {
+        check!(normalized.locations.iter().any(|location| {
             location.starts_with("/facts/us-gaap/WeightedAverageNumberOfDilutedSharesOutstanding/")
         }));
         let wrong = archived_annual(annual, html.replace(PERIOD, "2024-01-31"))?;
@@ -2187,7 +2181,7 @@ mod tests {
             &[wrong],
             "2025-03-02",
         )?;
-        assert_eq!(
+        check_eq!(
             value(&rejected, PERIOD, "weightedAverageShsOutDil").map(|fact| &fact.state),
             Some(&SecFactState::Conflict)
         );
@@ -2225,16 +2219,16 @@ mod tests {
                 "2025-03-31",
             )
         };
-        assert_eq!(
+        check_eq!(
             value(&map(&[])?, PERIOD, "netIncome").and_then(|fact| fact.amount),
             Some(Decimal::from(400))
         );
         let mapped = map(&[document])?;
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "netIncome").and_then(|fact| fact.amount),
             Some(Decimal::from(400))
         );
-        assert!(
+        check!(
             mapped
                 .gaps
                 .iter()
@@ -2280,7 +2274,7 @@ mod tests {
                 &[evidence],
                 "2025-03-31",
             )?;
-            assert_eq!(
+            check_eq!(
                 value(&mapped, PERIOD, "netIncome").and_then(|fact| fact.amount),
                 expected
             );
@@ -2343,7 +2337,7 @@ mod tests {
             &documents,
             "2026-02-17",
         )?;
-        assert_eq!(
+        check_eq!(
             value(&early, original_end, "netIncome").and_then(|fact| fact.amount),
             Some(Decimal::from(200))
         );
@@ -2354,7 +2348,7 @@ mod tests {
             &[],
             "2026-02-19",
         )?;
-        assert_eq!(
+        check_eq!(
             value(&unavailable, original_end, "netIncome").and_then(|fact| fact.amount),
             None
         );
@@ -2365,11 +2359,11 @@ mod tests {
             &documents,
             "2026-02-19",
         )?;
-        assert_eq!(
+        check_eq!(
             value(&updated, original_end, "netIncome").and_then(|fact| fact.amount),
             Some(Decimal::from(170))
         );
-        assert_eq!(
+        check_eq!(
             updated
                 .sec_annuals
                 .first()
@@ -2402,14 +2396,14 @@ mod tests {
         );
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
         let mapped = map_companyfacts_annual(&facts, CIK, &filings, "2025-03-02")?;
-        assert_eq!(
+        check_eq!(
             mapped
                 .sec_annuals
                 .first()
                 .map(|annual| annual.currency.as_str()),
             Some("USD")
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "capitalExpenditure").and_then(|fact| fact.amount),
             Some(Decimal::from(-989))
         );
@@ -2425,8 +2419,10 @@ mod tests {
         let filed = "2025-11-04";
         let quarterly = |amount, end| {
             let mut row = fact(json!(amount), accession, "10-Q", filed, end, 2025, None);
-            row["fp"] = json!("Q3");
-            row
+            row.as_object_mut()
+                .ok_or_else(|| std::io::Error::other("expected fact"))?
+                .insert("fp".into(), json!("Q3"));
+            Ok::<_, std::io::Error>(row)
         };
         let annual = fact(
             json!(100),
@@ -2440,34 +2436,34 @@ mod tests {
         let facts = payload(
             vec![
                 ("NetIncomeLoss", "USD", vec![annual]),
-                ("Assets", "USD", vec![quarterly(2000, quarter_end)]),
+                ("Assets", "USD", vec![quarterly(2000, quarter_end)?]),
                 (
                     "CashAndCashEquivalentsAtCarryingValue",
                     "USD",
-                    vec![quarterly(75, quarter_end)],
+                    vec![quarterly(75, quarter_end)?],
                 ),
                 (
                     "LongTermDebtAndCapitalLeaseObligationsCurrent",
                     "USD",
-                    vec![quarterly(50, quarter_end)],
+                    vec![quarterly(50, quarter_end)?],
                 ),
                 (
                     "LongTermDebtAndCapitalLeaseObligations",
                     "USD",
-                    vec![quarterly(100, quarter_end)],
+                    vec![quarterly(100, quarter_end)?],
                 ),
                 (
                     "ShortTermBorrowings",
                     "USD",
-                    vec![quarterly(25, quarter_end)],
+                    vec![quarterly(25, quarter_end)?],
                 ),
             ],
             json!(1),
         );
         let mut body: Value = serde_json::from_slice(&facts.bytes)?;
-        body["facts"]["dei"] = json!({"EntityCommonStockSharesOutstanding":{"units":{"shares":[
-            quarterly(399, quarter_end), quarterly(400, cover_date), quarterly(900, "2025-11-05")
-        ]}}});
+        body.get_mut("facts").and_then(Value::as_object_mut).ok_or_else(||std::io::Error::other("missing facts"))?.insert("dei".into(), json!({"EntityCommonStockSharesOutstanding":{"units":{"shares":[
+            quarterly(399, quarter_end)?, quarterly(400, cover_date)?, quarterly(900, "2025-11-05")?
+        ]}}}));
         let facts = RawPayload::new(
             "sec",
             Dataset::SecCompanyFacts,
@@ -2480,7 +2476,7 @@ mod tests {
             filing("10-Q", accession, filed, quarter_end),
         ];
         let before = map_companyfacts_annual(&facts, CIK, &filings, "2025-11-03")?;
-        assert_eq!(
+        check_eq!(
             before
                 .sec_annuals
                 .first()
@@ -2494,27 +2490,27 @@ mod tests {
             .first()
             .and_then(|annual| annual.current_balance.as_ref())
             .ok_or_else(|| crate::error::Error::Integrity("current filing missing".into()))?;
-        assert_eq!(current.period_end, quarter_end);
-        assert_eq!(current.shares_as_of.as_deref(), Some(cover_date));
-        assert_eq!(
+        check_eq!(current.period_end, quarter_end);
+        check_eq!(current.shares_as_of.as_deref(), Some(cover_date));
+        check_eq!(
             current
                 .fields
                 .get("commonStockSharesOutstanding")
                 .and_then(|fact| fact.amount),
             Some(Decimal::from(400))
         );
-        assert_eq!(
+        check_eq!(
             current.fields.get("totalDebt").and_then(|fact| fact.amount),
             Some(Decimal::from(175))
         );
-        assert_eq!(
+        check_eq!(
             current
                 .fields
                 .get("financeLeasesOutsideDebt")
                 .and_then(|fact| fact.amount),
             Some(Decimal::ZERO)
         );
-        assert_eq!(
+        check_eq!(
             current
                 .fields
                 .get("shortTermInvestments")
@@ -2559,7 +2555,7 @@ mod tests {
             &documents,
             "2025-03-02",
         )?;
-        assert_eq!(
+        check_eq!(
             value(&verified, PERIOD, "continuingCapitalExpenditure").and_then(|fact| fact.amount),
             Some(Decimal::from(-989))
         );
@@ -2570,7 +2566,7 @@ mod tests {
             &wrong_documents,
             "2025-03-02",
         )?;
-        assert_eq!(
+        check_eq!(
             value(&rejected, PERIOD, "continuingCapitalExpenditure").and_then(|fact| fact.amount),
             None
         );
@@ -2669,7 +2665,7 @@ mod tests {
             &facts,
             CIK,
             &filings,
-            &[doc.clone()],
+            std::slice::from_ref(&doc),
             "2025-12-01",
         )?;
         let current = mapped
@@ -2691,12 +2687,12 @@ mod tests {
             let fact = current.fields.get(field).ok_or_else(|| {
                 crate::error::Error::Integrity(format!("missing claimed field {field}"))
             })?;
-            assert_eq!(fact.amount, Some(Decimal::from(expected)), "{field}");
-            assert!(fact.locations.iter().all(|location| {
+            check_eq!(fact.amount, Some(Decimal::from(expected)), "{field}");
+            check!(fact.locations.iter().all(|location| {
                 location.starts_with(&format!("sec-inline:{}#", doc.reference.hash))
             }));
         }
-        assert_eq!(current.shares_as_of.as_deref(), Some(cover));
+        check_eq!(current.shares_as_of.as_deref(), Some(cover));
         let row = |label: &str, tag: &str, id: &str, amount: i64| {
             format!(
                 r#"<tr><td>{label}</td><td><ix:nonFraction name="us-gaap:{tag}" unitRef="USD" contextRef="Q" id="{id}">{amount}</ix:nonFraction></td></tr>"#
@@ -2735,7 +2731,7 @@ mod tests {
             .and_then(|annual| annual.current_balance.as_ref())
             .and_then(|balance| balance.fields.get("shortTermInvestments"))
             .and_then(|value| value.amount);
-        assert_eq!(liquid, Some(Decimal::from(25)));
+        check_eq!(liquid, Some(Decimal::from(25)));
         let named_in_note = html
             .replace(
                 &published_liquidity,
@@ -2765,7 +2761,7 @@ mod tests {
             .and_then(|annual| annual.current_balance.as_ref())
             .and_then(|balance| balance.fields.get("shortTermInvestments"))
             .and_then(|value| value.amount);
-        assert_eq!(amount, Some(Decimal::from(25_000)));
+        check_eq!(amount, Some(Decimal::from(25_000)));
         let marketable = row(
             "Marketable securities",
             "MarketableSecuritiesNoncurrent",
@@ -2800,14 +2796,14 @@ mod tests {
                     "missing balance for noncurrent investments regression".into(),
                 )
             })?;
-        assert_eq!(
+        check_eq!(
             current
                 .fields
                 .get("shortTermInvestments")
                 .and_then(|fact| fact.amount),
             None
         );
-        assert_eq!(
+        check_eq!(
             current
                 .fields
                 .get("cashAndCashEquivalents")
@@ -2844,7 +2840,7 @@ mod tests {
                     "missing balance for restricted investments regression".into(),
                 )
             })?;
-        assert_eq!(
+        check_eq!(
             current
                 .fields
                 .get("shortTermInvestments")
@@ -2859,7 +2855,7 @@ mod tests {
             &[wrong],
             "2025-12-01",
         )?;
-        assert!(
+        check!(
             mapped
                 .sec_annuals
                 .first()
@@ -2889,7 +2885,8 @@ mod tests {
     }
 
     #[test]
-    fn operating_cash_flow_requires_consolidated_scope() {
+    fn operating_cash_flow_requires_consolidated_scope()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let duration = |amount| fact(amount, ACCESSION, "10-K", FILED, PERIOD, 2024, Some(START));
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
         let both = payload(
@@ -2908,12 +2905,12 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&both, &filings, "2025-03-02") else {
-            return;
-        };
-        let ocf = value(&mapped, PERIOD, "operatingCashFlow").unwrap();
-        assert_eq!(ocf.state, SecFactState::Value);
-        assert_eq!(ocf.amount, Some(Decimal::from(40)));
+        let mapped = map(&both, &filings, "2025-03-02")?;
+        let ocf = value(&mapped, PERIOD, "operatingCashFlow").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"operatingCashFlow\")")
+        })?;
+        check_eq!(ocf.state, SecFactState::Value);
+        check_eq!(ocf.amount, Some(Decimal::from(40)));
 
         let fallback = payload(
             vec![
@@ -2926,19 +2923,22 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&fallback, &filings, "2025-03-02") else {
-            return;
-        };
-        let ocf = value(&mapped, PERIOD, "operatingCashFlow").unwrap();
-        assert_eq!(ocf.state, SecFactState::Missing);
-        assert_eq!(
+        let mapped = map(&fallback, &filings, "2025-03-02")?;
+        let ocf = value(&mapped, PERIOD, "operatingCashFlow").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"operatingCashFlow\")")
+        })?;
+        check_eq!(ocf.state, SecFactState::Missing);
+        check_eq!(
             value(&mapped, PERIOD, "continuingOperatingCashFlow").and_then(|fact| fact.amount),
             Some(Decimal::from(38))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn cash_field_with_a_different_period_start_is_ambiguous_not_mapped() {
+    fn cash_field_with_a_different_period_start_is_ambiguous_not_mapped()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let duration = |amount| fact(amount, ACCESSION, "10-K", FILED, PERIOD, 2024, Some(START));
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
         let shifted = payload(
@@ -2960,18 +2960,22 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&shifted, &filings, "2025-03-02") else {
-            return;
-        };
-        let dividends = value(&mapped, PERIOD, "dividendPayments").unwrap();
-        assert_ne!(dividends.state, SecFactState::Value);
+        let mapped = map(&shifted, &filings, "2025-03-02")?;
+        let dividends = value(&mapped, PERIOD, "dividendPayments").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"dividendPayments\")")
+        })?;
+        check_ne!(dividends.state, SecFactState::Value);
         // The anchor fields are unaffected by the supplemental field.
-        let revenue = value(&mapped, PERIOD, "revenue").unwrap();
-        assert_eq!(revenue.amount, Some(Decimal::from(100)));
+        let revenue = value(&mapped, PERIOD, "revenue")
+            .ok_or_else(|| std::io::Error::other("expected value(&mapped, PERIOD, \"revenue\")"))?;
+        check_eq!(revenue.amount, Some(Decimal::from(100)));
+
+        Ok(())
     }
 
     #[test]
-    fn finance_lease_liability_maps_only_the_direct_total_balance() {
+    fn finance_lease_liability_maps_only_the_direct_total_balance()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         // Archived original-report controls: WMT FY2026-01-31 (accession
         // 0000104169-26-000055, payload 05aff527f9a1343daa31292b3747885b9dc4dade59223c65e2e142698f9fe93b),
         // AAPL FY2026-09-26 (0000320193-26-000026), and O FY2025-12-31
@@ -2991,16 +2995,16 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&native, &filings, "2025-03-02") else {
-            return;
-        };
-        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").unwrap();
-        assert_eq!(lease.state, SecFactState::Value);
-        assert_eq!(lease.amount, Some(Decimal::new(125, 1)));
-        assert_eq!(lease.unit, "USD");
-        assert_eq!(lease.concepts, vec!["FinanceLeaseLiability"]);
-        assert_eq!(lease.locations.len(), 1);
-        assert!(
+        let mapped = map(&native, &filings, "2025-03-02")?;
+        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"capitalLeaseObligations\")")
+        })?;
+        check_eq!(lease.state, SecFactState::Value);
+        check_eq!(lease.amount, Some(Decimal::new(125, 1)));
+        check_eq!(lease.unit, "USD");
+        check_eq!(lease.concepts, vec!["FinanceLeaseLiability"]);
+        check_eq!(lease.locations.len(), 1);
+        check!(
             mapped
                 .gaps
                 .iter()
@@ -3020,13 +3024,13 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&observed_zero, &filings, "2025-03-02") else {
-            return;
-        };
-        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").unwrap();
-        assert_eq!(lease.state, SecFactState::Value);
-        assert_eq!(lease.amount, Some(Decimal::ZERO));
-        assert!(!mapped.gaps.iter().any(|gap| {
+        let mapped = map(&observed_zero, &filings, "2025-03-02")?;
+        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"capitalLeaseObligations\")")
+        })?;
+        check_eq!(lease.state, SecFactState::Value);
+        check_eq!(lease.amount, Some(Decimal::ZERO));
+        check!(!mapped.gaps.iter().any(|gap| {
             gap.field == "capitalLeaseObligations"
                 && gap.code == "sec_companyfacts_lease_bridge_scope_unverified"
         }));
@@ -3038,13 +3042,13 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&legacy_total, &filings, "2025-03-02") else {
-            return;
-        };
-        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").unwrap();
-        assert_eq!(lease.state, SecFactState::Value);
-        assert_eq!(lease.amount, Some(Decimal::from(9)));
-        assert_eq!(lease.concepts, vec!["CapitalLeaseObligations"]);
+        let mapped = map(&legacy_total, &filings, "2025-03-02")?;
+        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"capitalLeaseObligations\")")
+        })?;
+        check_eq!(lease.state, SecFactState::Value);
+        check_eq!(lease.amount, Some(Decimal::from(9)));
+        check_eq!(lease.concepts, vec!["CapitalLeaseObligations"]);
 
         let agreeing_aliases = payload(
             vec![
@@ -3054,14 +3058,14 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&agreeing_aliases, &filings, "2025-03-02") else {
-            return;
-        };
-        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").unwrap();
-        assert_eq!(lease.state, SecFactState::Value);
-        assert_eq!(lease.amount, Some(Decimal::from(12)));
-        assert_eq!(lease.concepts.len(), 2);
-        assert_eq!(lease.locations.len(), 2);
+        let mapped = map(&agreeing_aliases, &filings, "2025-03-02")?;
+        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"capitalLeaseObligations\")")
+        })?;
+        check_eq!(lease.state, SecFactState::Value);
+        check_eq!(lease.amount, Some(Decimal::from(12)));
+        check_eq!(lease.concepts.len(), 2);
+        check_eq!(lease.locations.len(), 2);
 
         let conflicting_total = payload(
             vec![
@@ -3071,13 +3075,13 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&conflicting_total, &filings, "2025-03-02") else {
-            return;
-        };
-        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").unwrap();
-        assert_eq!(lease.state, SecFactState::Conflict);
-        assert_eq!(lease.amount, None);
-        assert_eq!(lease.locations.len(), 2);
+        let mapped = map(&conflicting_total, &filings, "2025-03-02")?;
+        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"capitalLeaseObligations\")")
+        })?;
+        check_eq!(lease.state, SecFactState::Conflict);
+        check_eq!(lease.amount, None);
+        check_eq!(lease.locations.len(), 2);
 
         let components_only = payload(
             vec![
@@ -3100,16 +3104,19 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&components_only, &filings, "2025-03-02") else {
-            return;
-        };
-        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").unwrap();
-        assert_eq!(lease.state, SecFactState::Value);
-        assert_eq!(lease.amount, Some(Decimal::from(12)));
+        let mapped = map(&components_only, &filings, "2025-03-02")?;
+        let lease = value(&mapped, PERIOD, "capitalLeaseObligations").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"capitalLeaseObligations\")")
+        })?;
+        check_eq!(lease.state, SecFactState::Value);
+        check_eq!(lease.amount, Some(Decimal::from(12)));
+
+        Ok(())
     }
 
     #[test]
-    fn one_maturity_or_commercial_paper_cannot_establish_total_debt() {
+    fn one_maturity_or_commercial_paper_cannot_establish_total_debt()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         for tag in [
             "CommercialPaper",
             "ShortTermBorrowings",
@@ -3135,19 +3142,19 @@ mod tests {
                 json!(CIK),
             );
             let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
-            let mapped = map(&data, &filings, "2025-03-02");
-            assert!(
-                mapped
-                    .as_ref()
-                    .and_then(|v| value(v, PERIOD, "totalDebt"))
-                    .is_some_and(|v| v.amount.is_none()),
+            let mapped = map(&data, &filings, "2025-03-02")?;
+            check!(
+                value(&mapped, PERIOD, "totalDebt").is_some_and(|v| v.amount.is_none()),
                 "{tag}"
             );
         }
+
+        Ok(())
     }
 
     #[test]
-    fn own_accession_anchors_period_and_fiscal_year_for_noncalendar_year_end() {
+    fn own_accession_anchors_period_and_fiscal_year_for_noncalendar_year_end()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let duration = |amount| {
             fact(
                 json!(amount),
@@ -3197,67 +3204,73 @@ mod tests {
             json!(CIK),
         );
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
-        let Some(mapped) = map(&payload_data, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(mapped.sec_annuals.len(), 1);
-        let annual = &mapped.sec_annuals[0];
-        assert_eq!(annual.fiscal_year, Some(2024));
-        assert_eq!(annual.period_end, PERIOD);
-        assert_eq!(annual.accession, ACCESSION);
-        assert_eq!(annual.currency, "USD");
-        assert_eq!(
+        let mapped = map(&payload_data, &filings, "2025-03-02")?;
+        check_eq!(mapped.sec_annuals.len(), 1);
+        let annual = mapped
+            .sec_annuals
+            .first()
+            .ok_or_else(|| std::io::Error::other("missing sec_annuals"))?;
+        check_eq!(annual.fiscal_year, Some(2024));
+        check_eq!(annual.period_end, PERIOD);
+        check_eq!(annual.accession, ACCESSION);
+        check_eq!(annual.currency, "USD");
+        check_eq!(
             value(&mapped, PERIOD, "netIncome").and_then(|v| v.amount),
             Some(Decimal::from(-4))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalDebt").and_then(|v| v.amount),
             Some(Decimal::from(9))
         );
-        let debt = value(&mapped, PERIOD, "totalDebt").unwrap();
-        assert!(
+        let debt = value(&mapped, PERIOD, "totalDebt").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"totalDebt\")")
+        })?;
+        check!(
             debt.transformations
                 .iter()
                 .any(|note| note.contains("sum listed concepts once each"))
         );
-        assert!(
+        check!(
             !debt
                 .transformations
                 .iter()
                 .any(|note| note.contains("equivalent concepts agreed"))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "capitalExpenditure").and_then(|v| v.amount),
             Some(Decimal::from(-7))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "acquisitionsNet").and_then(|v| v.amount),
             Some(Decimal::from(-2))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalCurrentAssets").and_then(|v| v.amount),
             Some(Decimal::from(100))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalLiabilities").and_then(|v| v.amount),
             Some(Decimal::from(30))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalStockholdersEquity").and_then(|v| v.amount),
             Some(Decimal::from(10))
         );
         let debt = value(&mapped, PERIOD, "totalDebt");
-        assert!(debt.is_some_and(|fact| fact.locations.len() == 3));
+        check!(debt.is_some_and(|fact| fact.locations.len() == 3));
         let capex = value(&mapped, PERIOD, "capitalExpenditure");
-        assert!(capex.is_some_and(|fact| {
+        check!(capex.is_some_and(|fact| {
             fact.transformations
                 .iter()
                 .any(|text| text.contains("store the investing cash outflow as a negative amount"))
         }));
+
+        Ok(())
     }
 
     #[test]
-    fn share_comparison_uses_adjacent_values_from_one_latest_accession() {
+    fn share_comparison_uses_adjacent_values_from_one_latest_accession()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let older_accession = "0000000001-25-000001";
         let latest_accession = "0000000001-26-000001";
         let older_end = "2024-12-31";
@@ -3302,42 +3315,42 @@ mod tests {
             filing("10-K", older_accession, "2025-02-15", older_end),
             filing("10-K", latest_accession, "2026-02-15", latest_end),
         ];
-        let mapped = map(&shares, &filings, "2026-12-02");
-        let Some(mapped) = mapped else {
-            return;
-        };
-        let Some(latest) = mapped.sec_annuals.last() else {
-            assert!(false, "latest annual record missing");
-            return;
-        };
-        assert_eq!(latest.accession, latest_accession);
-        assert_eq!(latest.same_accession_share_periods.len(), 2);
+        let mapped = map(&shares, &filings, "2026-12-02")?;
+        let latest = mapped
+            .sec_annuals
+            .last()
+            .ok_or("latest annual record missing")?;
+        check_eq!(latest.accession, latest_accession);
+        check_eq!(latest.same_accession_share_periods.len(), 2);
         let prior = latest.same_accession_share_periods.first();
-        assert_eq!(
+        check_eq!(
             prior.map(|period| period.period_end.as_str()),
             Some(older_end)
         );
-        assert_eq!(
+        check_eq!(
             prior.and_then(|period| period.fact.amount),
             Some(Decimal::from(500))
         );
-        assert_eq!(
+        check_eq!(
             latest
                 .same_accession_share_periods
                 .get(1)
                 .and_then(|period| period.fact.amount),
             Some(Decimal::from(600))
         );
-        assert_eq!(
+        check_eq!(
             prior
                 .and_then(|period| period.fact.locations.first())
                 .map(String::as_str),
             Some("/facts/us-gaap/WeightedAverageNumberOfDilutedSharesOutstanding/units/shares/1")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn missing_latest_accession_comparative_does_not_borrow_original_filing_value() {
+    fn missing_latest_accession_comparative_does_not_borrow_original_filing_value()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let older_accession = "0000000001-25-000001";
         let latest_accession = "0000000001-26-000001";
         let older_end = "2024-12-31";
@@ -3373,23 +3386,23 @@ mod tests {
             filing("10-K", older_accession, "2025-02-15", older_end),
             filing("10-K", latest_accession, "2026-02-15", latest_end),
         ];
-        let mapped = map(&shares, &filings, "2026-12-02");
-        let Some(mapped) = mapped else {
-            return;
-        };
-        let Some(latest) = mapped.sec_annuals.last() else {
-            assert!(false, "latest annual record missing");
-            return;
-        };
-        assert!(latest.same_accession_share_periods.is_empty());
-        assert!(mapped.gaps.iter().any(|gap| {
+        let mapped = map(&shares, &filings, "2026-12-02")?;
+        let latest = mapped
+            .sec_annuals
+            .last()
+            .ok_or("latest annual record missing")?;
+        check!(latest.same_accession_share_periods.is_empty());
+        check!(mapped.gaps.iter().any(|gap| {
             gap.code == "sec_companyfacts_same_accession_share_pair_unavailable"
                 && gap.period_end == latest_end
         }));
+
+        Ok(())
     }
 
     #[test]
-    fn share_comparison_rejects_overlapping_annual_periods() {
+    fn share_comparison_rejects_overlapping_annual_periods()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let older_accession = "0000000001-25-000001";
         let latest_accession = "0000000001-26-000001";
         let older_end = "2024-12-31";
@@ -3434,20 +3447,20 @@ mod tests {
             filing("10-K", older_accession, "2025-02-15", older_end),
             filing("10-K", latest_accession, "2026-02-15", latest_end),
         ];
-        let mapped = map(&shares, &filings, "2026-12-02");
-        let Some(mapped) = mapped else {
-            return;
-        };
-        assert!(
+        let mapped = map(&shares, &filings, "2026-12-02")?;
+        check!(
             mapped
                 .sec_annuals
                 .last()
                 .is_some_and(|record| record.same_accession_share_periods.is_empty())
         );
+
+        Ok(())
     }
 
     #[test]
-    fn duplicate_component_rows_sum_once_and_conflicting_rows_are_withheld() {
+    fn duplicate_component_rows_sum_once_and_conflicting_rows_are_withheld()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let instant = |amount| fact(json!(amount), ACCESSION, "10-K", FILED, PERIOD, 2024, None);
         let payload_data = payload(
             vec![
@@ -3459,10 +3472,8 @@ mod tests {
             json!(1),
         );
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
-        let Some(mapped) = map(&payload_data, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(
+        let mapped = map(&payload_data, &filings, "2025-03-02")?;
+        check_eq!(
             value(&mapped, PERIOD, "totalDebt").and_then(|v| v.amount),
             Some(Decimal::from(9))
         );
@@ -3476,23 +3487,26 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(conflicted) = map(&conflict_payload, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(
+        let conflicted = map(&conflict_payload, &filings, "2025-03-02")?;
+        check_eq!(
             value(&conflicted, PERIOD, "totalDebt").map(|v| &v.state),
             Some(&SecFactState::Conflict)
         );
-        assert!(value(&conflicted, PERIOD, "totalDebt").is_some_and(|v| v.amount.is_none()));
-        let conflict = value(&conflicted, PERIOD, "totalDebt").unwrap();
-        assert_eq!(conflict.locations.len(), 2);
-        assert!(conflict.locations.iter().all(|location| {
+        check!(value(&conflicted, PERIOD, "totalDebt").is_some_and(|v| v.amount.is_none()));
+        let conflict = value(&conflicted, PERIOD, "totalDebt").ok_or_else(|| {
+            std::io::Error::other("expected value(&conflicted, PERIOD, \"totalDebt\")")
+        })?;
+        check_eq!(conflict.locations.len(), 2);
+        check!(conflict.locations.iter().all(|location| {
             location.starts_with("/facts/us-gaap/LongTermDebtCurrent/units/USD/")
         }));
+
+        Ok(())
     }
 
     #[test]
-    fn comparative_share_restatement_is_not_joined_to_original_period() {
+    fn comparative_share_restatement_is_not_joined_to_original_period()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let old_end = "2019-09-28";
         let old_accession = "0000000001-19-000119";
         let new_end = "2020-09-26";
@@ -3538,18 +3552,16 @@ mod tests {
             filing("10-K", old_accession, "2019-10-31", old_end),
             filing("10-K", new_accession, "2020-10-30", new_end),
         ];
-        let Some(mapped) = map(&payload, &filings, "2020-11-01") else {
-            return;
-        };
-        assert_eq!(
+        let mapped = map(&payload, &filings, "2020-11-01")?;
+        check_eq!(
             value(&mapped, old_end, "weightedAverageShsOutDil").and_then(|v| v.amount),
             Some(Decimal::from(4_648_913_000i64))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, new_end, "weightedAverageShsOutDil").and_then(|v| v.amount),
             Some(Decimal::from(18_595_651_000i64))
         );
-        assert_eq!(
+        check_eq!(
             mapped
                 .sec_annuals
                 .iter()
@@ -3557,10 +3569,13 @@ mod tests {
                 .map(|record| record.accession.as_str()),
             Some(old_accession)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn corroborated_net_sales_map_but_standalone_profit_does_not() {
+    fn corroborated_net_sales_map_but_standalone_profit_does_not()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let duration = |amount| {
             fact(
                 json!(amount),
@@ -3585,28 +3600,29 @@ mod tests {
             json!(1),
         );
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
-        let Some(mapped) = map(&payload, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(
+        let mapped = map(&payload, &filings, "2025-03-02")?;
+        check_eq!(
             value(&mapped, PERIOD, "revenue").and_then(|v| v.amount),
             Some(Decimal::from(10))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "netIncome").map(|v| &v.state),
             Some(&SecFactState::Missing)
         );
 
-        assert!(
+        check!(
             mapped
                 .gaps
                 .iter()
                 .any(|gap| gap.field == "netIncome" && gap.code == "sec_companyfacts_fact_absent")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn net_income_is_derived_only_from_profit_less_noncontrolling_interest() {
+    fn net_income_is_derived_only_from_profit_less_noncontrolling_interest()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         // Caterpillar FY2025 (accession 0000018230-26-000008) reports no
         // NetIncomeLoss: ProfitLoss 8,882 − noncontrolling −2 = 8,884, equal to
         // its NetIncomeLossAvailableToCommonStockholdersBasic.
@@ -3634,20 +3650,23 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&payload, &filings, "2025-03-02") else {
-            return;
-        };
-        let net = value(&mapped, PERIOD, "netIncome").unwrap();
-        assert_eq!(net.state, SecFactState::Value);
-        assert_eq!(net.amount, Some(Decimal::from(8_884)));
-        assert!(net.concepts.contains(&"ProfitLoss".to_owned()));
-        assert!(mapped.gaps.iter().any(
+        let mapped = map(&payload, &filings, "2025-03-02")?;
+        let net = value(&mapped, PERIOD, "netIncome").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"netIncome\")")
+        })?;
+        check_eq!(net.state, SecFactState::Value);
+        check_eq!(net.amount, Some(Decimal::from(8_884)));
+        check!(net.concepts.contains(&"ProfitLoss".to_owned()));
+        check!(mapped.gaps.iter().any(
             |gap| gap.field == "netIncome" && gap.code == "sec_companyfacts_net_income_derived"
         ));
+
+        Ok(())
     }
 
     #[test]
-    fn standalone_interest_expense_maps_without_borrowing_subtotal_fallbacks() {
+    fn standalone_interest_expense_maps_without_borrowing_subtotal_fallbacks()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         // Frozen original-accession controls report the native tag for BRK.B
         // (0001193125-26-083899), JPM FY2023 (0000019617-24-000225), and
         // Realty Income FY2023 (0000726728-24-000047). Payload hashes:
@@ -3668,16 +3687,16 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&native, &filings, "2025-03-02") else {
-            return;
-        };
-        let interest = value(&mapped, PERIOD, "interestExpense").unwrap();
-        assert_eq!(interest.amount, Some(Decimal::new(125, 1)));
-        assert_eq!(
+        let mapped = map(&native, &filings, "2025-03-02")?;
+        let interest = value(&mapped, PERIOD, "interestExpense").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"interestExpense\")")
+        })?;
+        check_eq!(interest.amount, Some(Decimal::new(125, 1)));
+        check_eq!(
             interest.concepts.first().map(String::as_str),
             Some("InterestExpense")
         );
-        assert_eq!(interest.locations.len(), 1);
+        check_eq!(interest.locations.len(), 1);
 
         let native_with_subtotal = payload(
             vec![
@@ -3687,12 +3706,12 @@ mod tests {
             ],
             json!(1),
         );
-        let Some(mapped) = map(&native_with_subtotal, &filings, "2025-03-02") else {
-            return;
-        };
-        let interest = value(&mapped, PERIOD, "interestExpense").unwrap();
-        assert_eq!(interest.amount, Some(Decimal::from(12)));
-        assert_eq!(
+        let mapped = map(&native_with_subtotal, &filings, "2025-03-02")?;
+        let interest = value(&mapped, PERIOD, "interestExpense").ok_or_else(|| {
+            std::io::Error::other("expected value(&mapped, PERIOD, \"interestExpense\")")
+        })?;
+        check_eq!(interest.amount, Some(Decimal::from(12)));
+        check_eq!(
             interest.concepts.first().map(String::as_str),
             Some("InterestExpense")
         );
@@ -3710,24 +3729,25 @@ mod tests {
                 ],
                 json!(1),
             );
-            let Some(mapped) = map(&unsupported, &filings, "2025-03-02") else {
-                return;
-            };
-            assert_eq!(
+            let mapped = map(&unsupported, &filings, "2025-03-02")?;
+            check_eq!(
                 value(&mapped, PERIOD, "interestExpense").map(|fact| &fact.state),
                 Some(&SecFactState::Missing),
                 "{unsupported_tag} must not substitute for standalone InterestExpense"
             );
-            assert!(mapped.gaps.iter().any(|gap| {
+            check!(mapped.gaps.iter().any(|gap| {
                 gap.field == "interestExpense"
                     && gap.code == "sec_companyfacts_mapping_unsupported"
                     && gap.reason.contains("not substitutes")
             }));
         }
+
+        Ok(())
     }
 
     #[test]
-    fn latest_amendment_without_a_field_fact_does_not_fall_back_to_original() {
+    fn latest_amendment_without_a_field_fact_does_not_fall_back_to_original()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let original = "0000000001-25-000001";
         let amendment = "0000000001-25-000002";
         let revenue = fact(
@@ -3759,41 +3779,49 @@ mod tests {
             filing("10-K", original, FILED, PERIOD),
             filing("10-K/A", amendment, "2025-03-15", PERIOD),
         ];
-        let Some(mapped) = map(&payload, &filings, "2025-03-20") else {
-            return;
-        };
-        assert_eq!(mapped.sec_annuals[0].accession, amendment);
-        assert_eq!(
+        let mapped = map(&payload, &filings, "2025-03-20")?;
+        check_eq!(
+            mapped
+                .sec_annuals
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sec_annuals"))?
+                .accession,
+            amendment
+        );
+        check_eq!(
             value(&mapped, PERIOD, "revenue").map(|v| &v.state),
             Some(&SecFactState::Missing)
         );
-        assert!(mapped.gaps.iter().any(|gap| gap.field == "revenue"
+        check!(mapped.gaps.iter().any(|gap| gap.field == "revenue"
             && gap.code == "sec_companyfacts_amendment_scope_unavailable"));
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "operatingIncome").and_then(|v| v.amount),
             Some(Decimal::from(20))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn latest_same_day_accession_conflict_is_not_arbitrarily_selected() {
+    fn latest_same_day_accession_conflict_is_not_arbitrarily_selected()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let second = "0000000001-25-000002";
         let payload = payload(Vec::new(), json!(1));
         let filings = [
             filing("10-K", ACCESSION, FILED, PERIOD),
             filing("10-K", second, FILED, PERIOD),
         ];
-        let Some(mapped) = map(&payload, &filings, "2025-03-02") else {
-            return;
-        };
-        assert!(mapped.sec_annuals.is_empty());
-        assert_eq!(mapped.gaps.len(), FIELD_SPECS.len());
-        assert!(
+        let mapped = map(&payload, &filings, "2025-03-02")?;
+        check!(mapped.sec_annuals.is_empty());
+        check_eq!(mapped.gaps.len(), FIELD_SPECS.len());
+        check!(
             mapped
                 .gaps
                 .iter()
                 .all(|gap| gap.code == "sec_companyfacts_annual_filing_ambiguous")
         );
+
+        Ok(())
     }
 
     #[test]
@@ -3808,7 +3836,8 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_row_order_does_not_change_value_or_conflict_state() {
+    fn duplicate_row_order_does_not_change_value_or_conflict_state()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut first = fact(
             json!(10),
             ACCESSION,
@@ -3837,17 +3866,13 @@ mod tests {
         );
         let payload_b = payload(vec![("Revenues", "USD", vec![duplicate, first])], json!(1));
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
-        let Some(a) = map(&payload_a, &filings, "2025-03-02") else {
-            return;
-        };
-        let Some(b) = map(&payload_b, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(
+        let a = map(&payload_a, &filings, "2025-03-02")?;
+        let b = map(&payload_b, &filings, "2025-03-02")?;
+        check_eq!(
             value(&a, PERIOD, "revenue").and_then(|v| v.amount),
             Some(Decimal::from(10))
         );
-        assert_eq!(
+        check_eq!(
             value(&b, PERIOD, "revenue").and_then(|v| v.amount),
             Some(Decimal::from(10))
         );
@@ -3879,17 +3904,18 @@ mod tests {
             )],
             json!(1),
         );
-        let Some(conflicted) = map(&conflict, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(
+        let conflicted = map(&conflict, &filings, "2025-03-02")?;
+        check_eq!(
             value(&conflicted, PERIOD, "revenue").map(|v| &v.state),
             Some(&SecFactState::Conflict)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn all_source_rows_keep_period_and_exact_decimal_without_accounting_bridges() {
+    fn all_source_rows_keep_period_and_exact_decimal_without_accounting_bridges()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let duration = |amount: serde_json::Value| {
             fact(amount, ACCESSION, "10-K", FILED, PERIOD, 2024, Some(START))
         };
@@ -3910,33 +3936,33 @@ mod tests {
             json!("0000000001"),
         );
         let filings = [filing("10-K", ACCESSION, FILED, PERIOD)];
-        let Some(mapped) = map(&payload, &filings, "2025-03-02") else {
-            return;
-        };
-        assert_eq!(
+        let mapped = map(&payload, &filings, "2025-03-02")?;
+        check_eq!(
             value(&mapped, PERIOD, "revenue").and_then(|v| v.amount),
             Some(Decimal::new(1234500, 4))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "operatingIncome").and_then(|v| v.amount),
             Some(Decimal::from(-2))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "netIncome").map(|v| &v.state),
             Some(&SecFactState::Missing)
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalCurrentAssets").and_then(|v| v.amount),
             Some(Decimal::from(100))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalLiabilities").and_then(|v| v.amount),
             Some(Decimal::from(20))
         );
-        assert_eq!(
+        check_eq!(
             value(&mapped, PERIOD, "totalStockholdersEquity").and_then(|v| v.amount),
             Some(Decimal::from(30))
         );
+
+        Ok(())
     }
 
     #[test]
@@ -4013,32 +4039,53 @@ mod tests {
             .iter()
             .filter(|gap| gap.code == "sec_companyfacts_fact_absent")
             .collect();
-        assert_eq!(absent.len(), 1, "one gap per issuer and code");
-        assert!(absent[0].detail.starts_with(
-            "3 field-period pairs share this code; first: 2024-12-31 field revenue: absent"
-        ));
+        check_eq!(absent.len(), 1, "one gap per issuer and code");
+        check!(
+            absent
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing absent"))?
+                .detail
+                .starts_with(
+                    "3 field-period pairs share this code; first: 2024-12-31 field revenue: absent"
+                )
+        );
         let unsupported: Vec<_> = gaps
             .iter()
             .filter(|gap| gap.code == "sec_companyfacts_mapping_unsupported")
             .collect();
-        assert_eq!(unsupported.len(), 1);
-        assert!(unsupported[0].detail.len() <= 512);
-        assert!(
-            unsupported[0].detail.ends_with('…'),
+        check_eq!(unsupported.len(), 1);
+        check!(
+            unsupported
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing unsupported"))?
+                .detail
+                .len()
+                <= 512
+        );
+        check!(
+            unsupported
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing unsupported"))?
+                .detail
+                .ends_with('…'),
             "a long reason is shortened visibly"
         );
         let ambiguous: Vec<_> = gaps
             .iter()
             .filter(|gap| gap.code == "sec_companyfacts_annual_filing_ambiguous")
             .collect();
-        assert_eq!(ambiguous.len(), 2, "one gap per ambiguous period");
-        assert!(
-            ambiguous[0]
+        check_eq!(ambiguous.len(), 2, "one gap per ambiguous period");
+        check!(
+            ambiguous
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing ambiguous"))?
                 .detail
                 .starts_with("2 fields; 2024-12-31 __period__: two accessions")
         );
-        assert!(
-            ambiguous[1]
+        check!(
+            ambiguous
+                .get(1)
+                .ok_or_else(|| std::io::Error::other("missing ambiguous"))?
                 .detail
                 .starts_with("1 fields; 2021-12-31 __period__: two accessions")
         );
@@ -4046,10 +4093,10 @@ mod tests {
             .iter()
             .filter(|gap| gap.code == "sec_companyfacts_fiscal_year_missing")
             .count();
-        assert_eq!(per_period, 2, "filing-level codes stay per period");
+        check_eq!(per_period, 2, "filing-level codes stay per period");
         for gap in &gaps {
-            assert_eq!(gap.subject.as_deref(), Some("cik:1"));
-            assert_eq!(gap.dataset, Dataset::SecCompanyFacts);
+            check_eq!(gap.subject.as_deref(), Some("cik:1"));
+            check_eq!(gap.dataset, Dataset::SecCompanyFacts);
         }
         Ok(())
     }

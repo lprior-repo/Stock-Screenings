@@ -1,5 +1,10 @@
 // Offline CLI acceptance. SCREENER_ACCEPTANCE_BIN selects an exact release binary;
 // otherwise Cargo's CARGO_BIN_EXE_screener is used.
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::{
@@ -94,7 +99,11 @@ fn fixture(dir: &Path, variant: &str) -> R<PathBuf> {
         _ => 9.0,
     };
     for f in ["open", "high", "low", "adjClose", "close"] {
-        prices[0][f] = json!(price)
+        prices
+            .get_mut(0)
+            .and_then(Value::as_object_mut)
+            .ok_or("price row")?
+            .insert(f.into(), json!(price));
     }
     write(&comp.join("prices.json"), &prices)?;
     if variant == "split" {
@@ -105,12 +114,14 @@ fn fixture(dir: &Path, variant: &str) -> R<PathBuf> {
     }
     let mut balances = read(&comp.join("balance.json"))?;
     if variant == "missing_bridge" {
-        balances[0]["cashAndCashEquivalents"] = Value::Null;
+        *balances
+            .pointer_mut("/0/cashAndCashEquivalents")
+            .ok_or("missing /0/cashAndCashEquivalents")? = Value::Null;
         write(&comp.join("balance.json"), &balances)?;
     }
     let income = read(&comp.join("income.json"))?;
-    let income = &income[0];
-    let balance = &balances[0];
+    let income = income.get(0).ok_or("missing income")?;
+    let balance = balances.get(0).ok_or("missing balance")?;
     let sec = dst.join("sec").join(CIK);
     let ah = [
         "Item 1. Business",
@@ -149,14 +160,16 @@ fn fixture(dir: &Path, variant: &str) -> R<PathBuf> {
     )?;
     let ip = sec.join("submissions.json");
     let mut index = read(&ip)?;
-    let recent = &mut index["filings"]["recent"];
+    let recent = index
+        .pointer_mut("/filings/recent")
+        .ok_or("recent filings")?;
     let pi = recent["form"]
         .as_array()
         .and_then(|a| a.iter().position(|x| x == "DEF 14A"))
         .ok_or("proxy row absent")?;
     let mut extra = serde_json::Map::new();
     for (k, v) in recent.as_object().ok_or("recent not object")? {
-        extra.insert(k.clone(), v[pi].clone());
+        extra.insert(k.clone(), v.get(pi).ok_or("missing proxy column")?.clone());
     }
     extra.insert("accessionNumber".into(), json!("0000000002-26-000004"));
     extra.insert("primaryDocument".into(), json!("same-day-proxy.htm"));
@@ -238,7 +251,9 @@ fn fixture(dir: &Path, variant: &str) -> R<PathBuf> {
         };
         let mut row = json!({"end":income["date"],"val":val,"accn":"0000000002-26-000001","filed":income["filingDate"],"fy":2025,"fp":"FY","form":"10-K"});
         if duration {
-            row["start"] = json!("2025-01-01")
+            row.as_object_mut()
+                .ok_or("expected row")?
+                .insert("start".into(), json!("2025-01-01"));
         }
         let mut units = serde_json::Map::new();
         units.insert(unit.to_owned(), json!([row]));
@@ -253,7 +268,9 @@ fn fixture(dir: &Path, variant: &str) -> R<PathBuf> {
     )?;
     let mp = dst.join("manifest.json");
     let mut manifest = read(&mp)?;
-    let payloads = manifest["payloads"]
+    let payloads = manifest
+        .pointer_mut("/payloads")
+        .ok_or("missing /payloads")?
         .as_array_mut()
         .ok_or("payloads missing")?;
     payloads
@@ -274,7 +291,9 @@ impl App {
     fn new(dir: &Path) -> R<Self> {
         fs::create_dir_all(dir)?;
         let questions: Value = toml::from_str(&fs::read_to_string(root().join("questions.toml"))?)?;
-        let qs = questions["questions"]
+        let qs = questions
+            .pointer("/questions")
+            .ok_or("missing /questions")?
             .as_array()
             .ok_or("questions missing")?;
         let basis = dir.join("share-basis.json");
@@ -284,8 +303,17 @@ impl App {
         )?;
         let mut ca = serde_json::Map::new();
         for q in qs {
-            if q["run_level"] == true && q["answer_required"] != false {
-                ca.insert(q["id"].as_str().ok_or("id missing")?.into(), json!(CYCLE));
+            if q.get("run_level").and_then(Value::as_bool) == Some(true)
+                && q.get("answer_required").and_then(Value::as_bool) != Some(false)
+            {
+                ca.insert(
+                    q.pointer("/id")
+                        .ok_or("missing /id")?
+                        .as_str()
+                        .ok_or("id missing")?
+                        .into(),
+                    json!(CYCLE),
+                );
             }
         }
         let cycle_answers = dir.join("cycle-answers.json");
@@ -294,24 +322,38 @@ impl App {
         let lines = fw
             .lines()
             .enumerate()
-            .filter_map(|(i, l)| (!l.trim().is_empty()).then_some((i + 1, l.trim().to_owned())))
+            .filter_map(|(i, l)| {
+                (!l.trim().is_empty()).then_some((i.saturating_add(1), l.trim().to_owned()))
+            })
             .collect::<Vec<_>>();
         let registered = qs
             .iter()
             .map(|q| {
                 Ok((
-                    usize::try_from(q["framework_line"].as_i64().ok_or("line missing")?)?,
-                    q["text"].as_str().ok_or("text missing")?.to_owned(),
+                    usize::try_from(
+                        q.pointer("/framework_line")
+                            .ok_or("missing /framework_line")?
+                            .as_i64()
+                            .ok_or("line missing")?,
+                    )?,
+                    q.pointer("/text")
+                        .ok_or("missing /text")?
+                        .as_str()
+                        .ok_or("text missing")?
+                        .to_owned(),
                 ))
             })
             .collect::<R<Vec<_>>>()?;
-        assert_eq!(registered, lines, "Framework registry coverage");
+        check_eq!(registered, lines, "Framework registry coverage");
         let bin = fs::canonicalize(bin())?;
         Ok(Self {
             bin,
             dir: dir.into(),
             store: dir.join("store"),
-            questions: questions["questions"].clone(),
+            questions: questions
+                .pointer("/questions")
+                .ok_or("missing /questions")?
+                .clone(),
             basis,
             cycle_answers,
         })
@@ -339,7 +381,7 @@ impl App {
         let o = run_timeout(c)?;
         let out = String::from_utf8(o.stdout)?;
         let err = String::from_utf8(o.stderr)?;
-        assert!(o.status.success(), "CLI failed: {out}\n{err}");
+        check!(o.status.success(), "CLI failed: {out}\n{err}");
         Ok(out)
     }
     fn fail_cli<I, S>(&self, args: I) -> R<Output>
@@ -390,7 +432,7 @@ impl App {
             ])
         }
         let out = self.cli(a)?;
-        assert!(out.lines().count() <= 60);
+        check!(out.lines().count() <= 60);
         hash(&out)
     }
     fn replay(&self, r: &str, name: &str) -> R<Vec<u8>> {
@@ -400,8 +442,15 @@ impl App {
     }
     fn company(&self, r: &str, name: &str) -> R<Value> {
         let v: Value = serde_json::from_slice(&self.replay(r, name)?)?;
-        assert_eq!(v["companies"].as_array().map(Vec::len), Some(4));
-        v["companies"]
+        check_eq!(
+            v.pointer("/companies")
+                .ok_or("missing /companies")?
+                .as_array()
+                .map(Vec::len),
+            Some(4)
+        );
+        v.pointer("/companies")
+            .ok_or("missing /companies")?
             .as_array()
             .and_then(|a| a.iter().find(|x| x["ticker"] == TICKER))
             .cloned()
@@ -409,7 +458,10 @@ impl App {
     }
     fn owner(&self, s: &str) -> R {
         for q in self.questions.as_array().ok_or("questions")? {
-            if q["source"] == "owner" && q["stage"] != "run" && q["answer_required"] != false {
+            if *q.pointer("/source").ok_or("missing /source")? == "owner"
+                && *q.pointer("/stage").ok_or("missing /stage")? != "run"
+                && q.get("answer_required").and_then(Value::as_bool) != Some(false)
+            {
                 self.cli([
                     "owner",
                     "--snapshot",
@@ -417,7 +469,10 @@ impl App {
                     "--ticker",
                     TICKER,
                     "--question",
-                    q["id"].as_str().ok_or("id")?,
+                    q.pointer("/id")
+                        .ok_or("missing /id")?
+                        .as_str()
+                        .ok_or("id")?,
                     "--answer",
                     OWNER,
                 ])?;
@@ -442,14 +497,17 @@ impl App {
             a.push("--audit".into())
         }
         let txt = self.cli(a)?;
-        assert!(!txt.contains(ANNUAL) && !txt.contains(PROXY));
+        check!(!txt.contains(ANNUAL) && !txt.contains(PROXY));
         let v = read(&output)?;
         Ok(v.get("pack").cloned().unwrap_or(v))
     }
     fn question(&self, id: &str) -> R<&Value> {
         self.questions
             .as_array()
-            .and_then(|a| a.iter().find(|q| q["id"] == id))
+            .and_then(|a| {
+                a.iter()
+                    .find(|q| q.get("id").and_then(Value::as_str) == Some(id))
+            })
             .ok_or_else(|| "question missing".into())
     }
     fn submit(
@@ -465,30 +523,47 @@ impl App {
         let mut verdict = serde_json::Map::new();
         let mut basis = serde_json::Map::new();
         for q in qs {
-            let id = q["id"].as_str().ok_or("id")?;
+            let id = q
+                .pointer("/id")
+                .ok_or("missing /id")?
+                .as_str()
+                .ok_or("id")?;
             let reg = self.question(id)?;
             let f = reg["filter"].as_i64().ok_or("filter")?;
             verdict.insert(f.to_string(), json!("pass"));
             let (quote, loc) = citation(pack, q)?;
-            ans.push(json!({"question_id":id,"answer":"Entirely synthetic response for CLI acceptance.","assessment":if quote.is_empty(){"unknown"}else{"favorable"},"quote":quote,"location":loc,"confidence":if q["source"]=="web"{"low"}else{"high"}}));
+            ans.push(json!({"question_id":id,"answer":"Entirely synthetic response for CLI acceptance.","assessment":if quote.is_empty(){"unknown"}else{"favorable"},"quote":quote,"location":loc,"confidence":if *q.pointer("/source").ok_or("missing /source")?=="web"{"low"}else{"high"}}));
         }
         if let Some(f) = failure {
             let ix = qs
                 .iter()
                 .position(|q| {
-                    self.question(q["id"].as_str().unwrap_or_default())
+                    self.question(q.get("id").and_then(Value::as_str).unwrap_or_default())
                         .is_ok_and(|r| r["filter"] == f && r["basis_for_fail"] == true)
-                        && q["source"] == "annual_report"
+                        && q.get("source").and_then(Value::as_str) == Some("annual_report")
                 })
                 .ok_or("fail question absent")?;
-            assert!(!ans[ix]["quote"].as_str().unwrap_or_default().is_empty());
-            ans[ix]["assessment"] = json!("unfavorable");
+            let answer = ans.get_mut(ix).ok_or("missing answer")?;
+            check!(
+                !answer
+                    .pointer("/quote")
+                    .ok_or("missing /quote")?
+                    .as_str()
+                    .unwrap_or_default()
+                    .is_empty()
+            );
+            *answer
+                .pointer_mut("/assessment")
+                .ok_or("missing /assessment")? = json!("unfavorable");
             if fabricate {
-                ans[ix]["quote"] =
+                *answer.pointer_mut("/quote").ok_or("missing /quote")? =
                     json!("This invented quote is deliberately absent from the pack.")
             }
             verdict.insert(f.to_string(), json!("fail"));
-            basis.insert(f.to_string(), json!([qs[ix]["id"].clone()]));
+            basis.insert(
+                f.to_string(),
+                json!([qs.get(ix).ok_or("question")?["id"].clone()]),
+            );
         }
         let mut flag_answers = serde_json::Map::new();
         for flag in pack["raised_flags"].as_array().into_iter().flatten() {
@@ -498,7 +573,11 @@ impl App {
                 .iter_mut()
                 .find(|a| {
                     self.question(a["question_id"].as_str().unwrap_or_default())
-                        .is_ok_and(|q| q["source"] != "owner")
+                        .is_ok_and(|q| {
+                            q.get("source")
+                                .and_then(Value::as_str)
+                                .is_some_and(|src| src != "owner")
+                        })
                         && format!("{} {sentence}", a["answer"].as_str().unwrap_or_default())
                             .split_whitespace()
                             .count()
@@ -521,11 +600,21 @@ impl App {
     }
 }
 fn citation(pack: &Value, q: &Value) -> R<(String, String)> {
-    let source = q["source"].as_str().ok_or("source")?;
+    let source = q
+        .pointer("/source")
+        .ok_or("missing /source")?
+        .as_str()
+        .ok_or("source")?;
     let facts = &pack["computed_facts"];
     if source == "owner" || source == "computed" {
         let key = if source == "owner" {
-            format!("owner:{}", q["id"].as_str().ok_or("id")?)
+            format!(
+                "owner:{}",
+                q.pointer("/id")
+                    .ok_or("missing /id")?
+                    .as_str()
+                    .ok_or("id")?
+            )
         } else {
             facts
                 .as_object()
@@ -553,12 +642,18 @@ fn citation(pack: &Value, q: &Value) -> R<(String, String)> {
             .enumerate()
         {
             let text = s["text"].as_str().unwrap_or_default();
-            if s["source"] == source {
-                if let Some(n) = text.find(preferred) {
-                    let line = s["start_line"].as_u64().unwrap_or_default()
-                        + u64::try_from(text[..n].matches('\n').count()).unwrap_or_default();
-                    return Ok((preferred.into(), format!("section:{i}:{line}")));
-                }
+            if s["source"] == source
+                && let Some(n) = text.find(preferred)
+            {
+                let line = s
+                    .get("start_line")
+                    .and_then(Value::as_u64)
+                    .ok_or("section start line")?
+                    .checked_add(u64::try_from(
+                        text.get(..n).ok_or("quote boundary")?.matches('\n').count(),
+                    )?)
+                    .ok_or("line overflow")?;
+                return Ok((preferred.into(), format!("section:{i}:{line}")));
             }
         }
     }
@@ -586,24 +681,33 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
         "--captured-at".into(),
         CAPTURED.into(),
     ])?;
-    assert!(!failed.status.success());
+    check!(!failed.status.success());
     let stderr = String::from_utf8_lossy(&failed.stderr);
-    assert!(
+    check!(
         stderr.contains("failed-refresh evidence archived as"),
         "{stderr}"
     );
     let receipts = fs::read_dir(a.store.join("failures"))?
         .map(|e| e.map(|x| x.path()))
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(receipts.len(), 1);
-    let rec = read(&receipts[0])?;
-    assert_eq!(rec["kind"], "blocked_refresh");
-    assert!(rec["attempts"].as_array().is_some_and(|x| {
-        x.iter()
-            .any(|a| a["source"] == "local:reported-facts" && a["state"] == "failed")
-    }));
-    assert!(
-        rec["gaps"]
+    check_eq!(receipts.len(), 1);
+    let rec = read(receipts.first().ok_or("missing receipt")?)?;
+    check_eq!(
+        *rec.pointer("/kind").ok_or("missing /kind")?,
+        "blocked_refresh"
+    );
+    check!(
+        rec.pointer("/attempts")
+            .ok_or("missing /attempts")?
+            .as_array()
+            .is_some_and(|x| {
+                x.iter()
+                    .any(|a| a["source"] == "local:reported-facts" && a["state"] == "failed")
+            })
+    );
+    check!(
+        rec.pointer("/gaps")
+            .ok_or("missing /gaps")?
             .as_array()
             .is_some_and(|x| x.iter().any(|g| g["code"] == "reported_facts_rejected"))
     );
@@ -617,37 +721,64 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
         qual.to_str().ok_or("path")?,
     ])?;
     let q = read(&qual)?;
-    assert_eq!(q["mode"], "fixture");
-    assert_eq!(q["universe_members"], 4);
-    let attempts = q["extraction_attempts"].as_u64().ok_or("attempts")?;
-    let passed = q["extraction_passed"].as_u64().ok_or("passed")?;
-    let failed = q["extraction_failed"].as_u64().ok_or("failed")?;
-    assert!(passed > 0 && passed <= attempts);
-    assert_eq!(passed + failed, attempts);
-    assert_eq!(q["live_filing_qualification_passed"], false);
+    check_eq!(*q.pointer("/mode").ok_or("missing /mode")?, "fixture");
+    check_eq!(
+        *q.pointer("/universe_members")
+            .ok_or("missing /universe_members")?,
+        4
+    );
+    let attempts = q
+        .pointer("/extraction_attempts")
+        .ok_or("missing /extraction_attempts")?
+        .as_u64()
+        .ok_or("attempts")?;
+    let passed = q
+        .pointer("/extraction_passed")
+        .ok_or("missing /extraction_passed")?
+        .as_u64()
+        .ok_or("passed")?;
+    let failed = q
+        .pointer("/extraction_failed")
+        .ok_or("missing /extraction_failed")?
+        .as_u64()
+        .ok_or("failed")?;
+    check!(passed > 0 && passed <= attempts);
+    check_eq!(passed + failed, attempts);
+    check_eq!(
+        *q.pointer("/live_filing_qualification_passed")
+            .ok_or("missing /live_filing_qualification_passed")?,
+        false
+    );
     a.owner(&initial)?;
     let pending = a.run(&initial, Some(CYCLE))?;
     let first = a.company(&pending, "initial")?;
     let cov: Value = serde_json::from_str(&a.cli(["coverage", "--run", &pending])?)?;
-    assert_eq!(cov["universe"], 4);
-    assert_eq!(cov["light_card"], 0);
-    assert!(a.cli(["queue", "--run", &pending])?.contains(TICKER));
-    assert_eq!(first["status"], "needs_research");
+    check_eq!(*cov.pointer("/universe").ok_or("missing /universe")?, 4);
+    check_eq!(*cov.pointer("/light_card").ok_or("missing /light_card")?, 0);
+    check!(a.cli(["queue", "--run", &pending])?.contains(TICKER));
+    check_eq!(
+        *first.pointer("/status").ok_or("missing /status")?,
+        "needs_research"
+    );
     let val = Decimal::from_str_exact(
-        first["metrics"]["no_growth"]["value_per_share"]["value"]
+        first
+            .pointer("/metrics/no_growth/value_per_share/value")
+            .ok_or("missing /metrics/no_growth/value_per_share/value")?
             .as_str()
             .ok_or("value")?,
     )?;
     let growth = Decimal::from_str_exact(
-        first["metrics"]["growth"]["value_per_share"]["value"]
+        first
+            .pointer("/metrics/growth/value_per_share/value")
+            .ok_or("missing /metrics/growth/value_per_share/value")?
             .as_str()
             .ok_or("growth")?,
     )?;
     let tol = Decimal::from_str_exact("0.00000000000000000001")?;
-    assert!((val - Decimal::from_str_exact("23.01376263111645420490997702")?).abs() < tol);
-    assert!((growth - Decimal::from_str_exact("24.95198125015130247733521776")?).abs() < tol);
-    assert_eq!(a.run(&initial, Some(CYCLE))?, pending);
-    assert_eq!(
+    check!((val - Decimal::from_str_exact("23.01376263111645420490997702")?).abs() < tol);
+    check!((growth - Decimal::from_str_exact("24.95198125015130247733521776")?).abs() < tol);
+    check_eq!(a.run(&initial, Some(CYCLE))?, pending);
+    check_eq!(
         a.replay(&pending, "initial-repeat")?,
         fs::read(a.dir.join("initial.json"))?
     );
@@ -655,25 +786,34 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
         &a.run(&a.refresh("missing_bridge")?, Some(CYCLE))?,
         "missing",
     )?;
-    assert_eq!(missing["status"], "data_incomplete");
-    assert!(
-        missing["metrics"]["no_growth"]["value_per_share"]["value"]
+    check_eq!(
+        *missing.pointer("/status").ok_or("missing /status")?,
+        "data_incomplete"
+    );
+    check!(
+        missing
+            .pointer("/metrics/no_growth/value_per_share/value")
+            .ok_or("missing /metrics/no_growth/value_per_share/value")?
             .as_str()
             .is_some_and(|s| s.to_lowercase().contains("cashandcashequivalents"))
     );
     let light = a.pack(&pending, "light", "initial", false)?;
-    let refs = light["source_refs"]
+    let refs = light
+        .pointer("/source_refs")
+        .ok_or("missing /source_refs")?
         .as_array()
         .ok_or("refs")?
         .iter()
         .filter(|s| s["kind"] == "proxy")
         .map(|s| s["reference"].as_str())
         .collect::<Vec<_>>();
-    assert_eq!(refs, vec![Some("0000000002-26-000002/synthetic-proxy.htm")]);
+    check_eq!(refs, vec![Some("0000000002-26-000002/synthetic-proxy.htm")]);
     a.submit(&pending, &light, "light", None, false)?;
     let deep_run = a.run(&initial, Some(CYCLE))?;
-    assert_eq!(
-        a.company(&deep_run, "after-light")?["status"],
+    check_eq!(
+        *a.company(&deep_run, "after-light")?
+            .pointer("/status")
+            .ok_or("missing /status")?,
         "deep_review"
     );
     let mut packs = Vec::new();
@@ -686,8 +826,10 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
         .ok_or("deep12")?
         .1;
     a.submit(&deep_run, p12, "fabricated", Some(1), true)?;
-    assert_ne!(
-        a.company(&a.run(&initial, Some(CYCLE))?, "after-fabricated")?["status"],
+    check_ne!(
+        *a.company(&a.run(&initial, Some(CYCLE))?, "after-fabricated")?
+            .pointer("/status")
+            .ok_or("missing /status")?,
         "rejected"
     );
     for (p, pack) in &packs {
@@ -695,17 +837,33 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
     }
     let ready_run = a.run(&initial, Some(CYCLE))?;
     let ready = a.company(&ready_run, "ready")?;
-    assert_eq!(ready["status"], "ready_for_decision", "{}", ready);
+    check_eq!(
+        *ready.pointer("/status").ok_or("missing /status")?,
+        "ready_for_decision",
+        "{}",
+        ready
+    );
     let cv: Value = serde_json::from_str(&a.cli(["coverage", "--run", &ready_run])?)?;
-    assert_eq!(cv["light_card"], 1);
-    assert_eq!(cv["complete_deep"], 1);
-    assert_ne!(
-        a.company(&a.run(&initial, None)?, "no-note")?["status"],
+    check_eq!(*cv.pointer("/light_card").ok_or("missing /light_card")?, 1);
+    check_eq!(
+        *cv.pointer("/complete_deep")
+            .ok_or("missing /complete_deep")?,
+        1
+    );
+    check_ne!(
+        *a.company(&a.run(&initial, None)?, "no-note")?
+            .pointer("/status")
+            .ok_or("missing /status")?,
         "ready_for_decision"
     );
     let note = hash(&a.cli(["run", "--snapshot", &initial, "--cycle-note", CYCLE])?)?;
-    assert_eq!(a.company(&note, "note-only")?["status"], "deep_review");
-    assert!(
+    check_eq!(
+        *a.company(&note, "note-only")?
+            .pointer("/status")
+            .ok_or("missing /status")?,
+        "deep_review"
+    );
+    check!(
         a.cli(["explain", "--run", &ready_run, "--ticker", TICKER])?
             .lines()
             .count()
@@ -725,8 +883,13 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
         "--full",
         full.to_str().ok_or("path")?,
     ])?;
-    assert_eq!(read(&full)?["owner_decision"]["reason"], OWNER);
-    assert_eq!(
+    check_eq!(
+        *read(&full)?
+            .pointer("/owner_decision/reason")
+            .ok_or("missing /owner_decision/reason")?,
+        OWNER
+    );
+    check_eq!(
         a.replay(&ready_run, "ready-repeat")?,
         fs::read(a.dir.join("ready.json"))?
     );
@@ -744,16 +907,21 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
     let rows = rdr
         .deserialize::<std::collections::HashMap<String, String>>()
         .collect::<Result<Vec<_>, _>>()?;
-    assert_eq!(rows.len(), 4);
-    assert!(
+    check_eq!(rows.len(), 4);
+    check!(
         rows.iter()
             .any(|r| r.get("ticker").is_some_and(|s| s == TICKER)
                 && r.get("status").is_some_and(|s| s == "ready_for_decision"))
     );
     let mismatch = a.company(&a.run(&a.refresh("mismatch")?, Some(CYCLE))?, "mismatch")?;
-    assert_eq!(mismatch["status"], "data_incomplete");
-    assert!(
-        mismatch["reasons"]
+    check_eq!(
+        *mismatch.pointer("/status").ok_or("missing /status")?,
+        "data_incomplete"
+    );
+    check!(
+        mismatch
+            .pointer("/reasons")
+            .ok_or("missing /reasons")?
             .as_array()
             .is_some_and(|rs| rs.iter().any(|r| {
                 let s = r.as_str().unwrap_or_default().to_lowercase();
@@ -761,46 +929,65 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
             }))
     );
     let stale_run = a.run(&a.refresh("non_reliance")?, Some(CYCLE))?;
-    assert_eq!(a.company(&stale_run, "stale")?["status"], "needs_research");
+    check_eq!(
+        *a.company(&stale_run, "stale")?
+            .pointer("/status")
+            .ok_or("missing /status")?,
+        "needs_research"
+    );
     let diff = a.cli(["diff", "--from", &ready_run, "--to", &stale_run])?;
-    assert!(diff.to_lowercase().contains("new filing"), "{diff}");
+    check!(diff.to_lowercase().contains("new filing"), "{diff}");
     a.submit(&deep_run, p12, "wrong-rejection", Some(1), false)?;
     let rejected_run = a.run(&initial, Some(CYCLE))?;
-    assert_eq!(a.company(&rejected_run, "rejected")?["status"], "rejected");
-    assert!(a.cli(["audit", "--run", &rejected_run])?.contains(TICKER));
+    check_eq!(
+        *a.company(&rejected_run, "rejected")?
+            .pointer("/status")
+            .ok_or("missing /status")?,
+        "rejected"
+    );
+    check!(a.cli(["audit", "--run", &rejected_run])?.contains(TICKER));
     let near = a.cli(["near-miss", "--run", &rejected_run])?;
-    assert!(
+    check!(
         near.contains(TICKER) && near.contains("exactly one"),
         "{near}"
     );
     for (p, _) in &packs {
         let blind = a.pack(&rejected_run, p, "audit", true)?;
-        assert_ne!(
-            blind["hash"],
-            packs.iter().find(|(n, _)| n == p).ok_or("pack")?.1["hash"]
+        check_ne!(
+            *blind.pointer("/hash").ok_or("missing /hash")?,
+            *packs
+                .iter()
+                .find(|(n, _)| n == p)
+                .ok_or("pack")?
+                .1
+                .pointer("/hash")
+                .ok_or("missing /hash")?
         );
         a.submit(&rejected_run, &blind, &format!("audit-{p}"), None, false)?;
     }
     let audited = a.cli(["audit", "--run", &a.run(&initial, Some(CYCLE))?])?;
-    assert!(
+    check!(
         audited
             .lines()
             .filter(|l| l.starts_with('{'))
             .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-            .any(|v| v["ticker"] == TICKER && v["disagreement"] == true),
+            .any(|v| v.get("ticker").and_then(Value::as_str) == Some(TICKER)
+                && v.get("disagreement").and_then(Value::as_bool) == Some(true)),
         "{audited}"
     );
-    assert_eq!(
+    check_eq!(
         a.replay(&ready_run, "ready-after-ingest")?,
         fs::read(a.dir.join("ready.json"))?
     );
     let split = a.company(&a.run(&a.refresh("split")?, Some(CYCLE))?, "split")?;
     let splitval = Decimal::from_str_exact(
-        split["metrics"]["no_growth"]["value_per_share"]["value"]
+        split
+            .pointer("/metrics/no_growth/value_per_share/value")
+            .ok_or("missing /metrics/no_growth/value_per_share/value")?
             .as_str()
             .ok_or("split")?,
     )?;
-    assert!((val - Decimal::from(2) * splitval).abs() < tol);
+    check!((val - Decimal::from(2) * splitval).abs() < tol);
     let growth_app = App::new(&a.dir.join("growth-scenario"))?;
     let gs = growth_app.refresh("growth_only")?;
     growth_app.owner(&gs)?;
@@ -815,9 +1002,14 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
         }
     }
     let blocked = growth_app.company(&growth_app.run(&gs, Some(CYCLE))?, "growth-blocked")?;
-    assert_eq!(blocked["status"], "deep_review");
-    assert!(
-        blocked["reasons"]
+    check_eq!(
+        *blocked.pointer("/status").ok_or("missing /status")?,
+        "deep_review"
+    );
+    check!(
+        blocked
+            .pointer("/reasons")
+            .ok_or("missing /reasons")?
             .as_array()
             .is_some_and(|rs| rs.iter().any(|r| r
                 .as_str()
@@ -828,7 +1020,15 @@ fn synthetic_cli_acceptance_full_workflow() -> R {
     let p6 = growth_app.pack(&gr, "deep6", "growth", false)?;
     growth_app.submit(&gr, &p6, "growth-deep6", None, false)?;
     let grown = growth_app.company(&growth_app.run(&gs, Some(CYCLE))?, "growth-ready")?;
-    assert_eq!(grown["status"], "ready_for_decision");
-    assert_eq!(grown["chosen_lens"], "growth");
+    check_eq!(
+        *grown.pointer("/status").ok_or("missing /status")?,
+        "ready_for_decision"
+    );
+    check_eq!(
+        *grown
+            .pointer("/chosen_lens")
+            .ok_or("missing /chosen_lens")?,
+        "growth"
+    );
     Ok(())
 }

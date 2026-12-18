@@ -716,12 +716,12 @@ mod tests {
         };
         for invalid in [0_u32, 4_u32] {
             let mut collector = Collector::new(invalid, None);
-            assert!(matches!(
+            check!(matches!(
                 collector.fetch(&mut provider, &req),
                 Err(Error::Invalid(_))
             ));
-            assert!(collector.attempts.is_empty());
-            assert!(collector.gaps.is_empty());
+            check!(collector.attempts.is_empty());
+            check!(collector.gaps.is_empty());
         }
         Ok(())
     }
@@ -752,16 +752,16 @@ mod tests {
             payload_hash: None,
             detail: "ok".into(),
         });
-        assert!(matches!(target.merge(worker), Err(Error::Limit(_))));
-        assert!(target.attempts.is_empty());
-        assert_eq!(target.gaps.len(), crate::model::MAX_GAPS);
+        check!(matches!(target.merge(worker), Err(Error::Limit(_))));
+        check!(target.attempts.is_empty());
+        check_eq!(target.gaps.len(), crate::model::MAX_GAPS);
 
         let dir = tempfile::tempdir()?;
         let store = crate::store::Store::open(dir.path())?;
         let mut stage = store.begin_stage()?;
         let staged_worker = Collector::new(1, Some(&mut stage));
         let mut clean_target = Collector::new(1, None);
-        assert!(matches!(
+        check!(matches!(
             clean_target.merge(staged_worker),
             Err(Error::Invalid(_))
         ));
@@ -781,13 +781,13 @@ mod tests {
             batch_body.clone(),
         )?;
         let idx0 = worker.record_payload(batch.clone())?;
-        assert_eq!(worker.payload(idx0)?.bytes.len(), 4096);
+        check_eq!(worker.payload(idx0)?.bytes.len(), 4096);
         for i in 0..100_u32 {
             worker.attribute_batch_subject(&batch, &format!("T{i:03}"))?;
         }
-        assert_eq!(worker.payloads.len(), 1);
-        assert_eq!(worker.bytes, 4096);
-        assert_eq!(worker.references.len(), 101);
+        check_eq!(worker.payloads.len(), 1);
+        check_eq!(worker.bytes, 4096);
+        check_eq!(worker.references.len(), 101);
 
         let second = RawPayload::new(
             "alpaca:corporate_actions",
@@ -797,15 +797,15 @@ mod tests {
             b"{\"splits\":[]}".to_vec(),
         )?;
         let idx1 = worker.record_payload(second)?;
-        assert_eq!(worker.payload(idx1)?.bytes, b"{\"splits\":[]}");
+        check_eq!(worker.payload(idx1)?.bytes, b"{\"splits\":[]}");
 
         let dir = tempfile::tempdir()?;
         let store = crate::store::Store::open(dir.path())?;
         let mut stage = store.begin_stage()?;
         let mut main_collector = Collector::new(1, Some(&mut stage));
         main_collector.merge(worker)?;
-        assert_eq!(main_collector.references.len(), 102);
-        assert_eq!(main_collector.bytes, 4096 + 13);
+        check_eq!(main_collector.references.len(), 102);
+        check_eq!(main_collector.bytes, 4096 + 13);
         Ok(())
     }
 
@@ -847,12 +847,12 @@ mod tests {
             query: Vec::new(),
         };
         for label in ["A..B", "C..D"] {
-            assert!(
+            check!(
                 collector
                     .fetch_batch(&mut provider, &splits, label)?
                     .is_some()
             );
-            assert!(
+            check!(
                 collector
                     .fetch_batch(&mut provider, &bars, label)?
                     .is_none()
@@ -864,41 +864,43 @@ mod tests {
             (&a.source, &a.dataset, &a.subject, &a.detail)
                 .cmp(&(&b.source, &b.dataset, &b.subject, &b.detail))
         });
-        assert_eq!(attempts.len(), 4);
-        assert!(
-            attempts.windows(2).all(|pair| pair[0] != pair[1]),
+        check_eq!(attempts.len(), 4);
+        check!(
+            attempts.windows(2).all(|pair| matches!(pair,[a,b] if a!=b)),
             "batch attempts must stay distinct: {attempts:?}"
         );
-        assert!(attempts
+        check!(attempts
             .iter()
             .all(|attempt| attempt.detail.ends_with("A..B") || attempt.detail.ends_with("C..D")));
         let references = stage.payload_refs()?;
-        assert_eq!(
+        check_eq!(
             references.len(),
             2,
             "the shared empty split body and the shared 403 body each stage once: {references:?}"
         );
-        assert_eq!(
+        check_eq!(
             references
                 .iter()
                 .filter(|reference| reference.dataset == Dataset::Splits)
                 .count(),
             1
         );
-        assert_eq!(
+        check_eq!(
             references
                 .iter()
                 .filter(|reference| reference.dataset == Dataset::Prices)
                 .count(),
             1
         );
-        assert!(
-            references.windows(2).all(|pair| pair[0] != pair[1]),
+        check!(
+            references
+                .windows(2)
+                .all(|pair| matches!(pair,[a,b] if a!=b)),
             "payload attributions must stay distinct"
         );
         let mut subjects: Vec<_> = gaps.iter().map(|gap| gap.subject.clone()).collect();
         subjects.sort();
-        assert_eq!(
+        check_eq!(
             subjects,
             vec![
                 Some("alpaca_prices_batch:A..B".to_owned()),
@@ -906,7 +908,7 @@ mod tests {
             ],
             "each failed batch keeps one gap with a batch-scoped subject: {gaps:?}"
         );
-        assert!(
+        check!(
             gaps.iter()
                 .all(|gap| gap.code == "entitlement_or_auth" && gap.dataset == Dataset::Prices)
         );

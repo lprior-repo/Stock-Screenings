@@ -1493,33 +1493,33 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             .map(str::to_owned)
             .collect();
         let rows = parse_grouped_daily_csv(&payload, &tickers)?;
-        assert_eq!(rows.len(), 3);
+        check_eq!(rows.len(), 3);
 
         let aapl = rows
             .first()
             .ok_or_else(|| Error::Integrity("missing AAPL".into()))?;
-        assert_eq!(aapl.ticker, "AAPL");
-        assert_eq!(aapl.raw_close, Decimal::new(19550, 2));
-        assert_eq!(aapl.split_adjusted_close, Some(Decimal::new(19550, 2)));
-        assert_eq!(aapl.volume, Some(45_000_000));
-        assert_eq!(aapl.currency, QuoteCurrency::Usd);
-        assert!(aapl.currency.is_usd());
-        assert_eq!(aapl.location, "line:3");
-        assert_eq!(aapl.payload_hash, payload.reference.hash);
+        check_eq!(aapl.ticker, "AAPL");
+        check_eq!(aapl.raw_close, Decimal::new(19550, 2));
+        check_eq!(aapl.split_adjusted_close, Some(Decimal::new(19550, 2)));
+        check_eq!(aapl.volume, Some(45_000_000));
+        check_eq!(aapl.currency, QuoteCurrency::Usd);
+        check!(aapl.currency.is_usd());
+        check_eq!(aapl.location, "line:3");
+        check_eq!(aapl.payload_hash, payload.reference.hash);
 
         let brk_b = rows
             .get(1)
             .ok_or_else(|| Error::Integrity("missing BRK.B".into()))?;
-        assert_eq!(brk_b.ticker, "BRK.B");
-        assert_eq!(brk_b.source_symbol, "BRK-B");
-        assert_eq!(brk_b.split_adjusted_close, None);
-        assert_eq!(brk_b.location, "line:4");
+        check_eq!(brk_b.ticker, "BRK.B");
+        check_eq!(brk_b.source_symbol, "BRK-B");
+        check_eq!(brk_b.split_adjusted_close, None);
+        check_eq!(brk_b.location, "line:4");
 
         let brk_a = rows
             .get(2)
             .ok_or_else(|| Error::Integrity("missing BRK.A".into()))?;
-        assert_eq!(brk_a.ticker, "BRK.A");
-        assert_eq!(brk_a.raw_close, Decimal::new(71_250_000, 2));
+        check_eq!(brk_a.ticker, "BRK.A");
+        check_eq!(brk_a.raw_close, Decimal::new(71_250_000, 2));
         Ok(())
     }
 
@@ -1532,11 +1532,11 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         let msft = csv_rows
             .first()
             .ok_or_else(|| Error::Integrity("missing MSFT".into()))?;
-        assert_eq!(msft.raw_close, Decimal::new(42010, 2));
-        assert_eq!(msft.split_adjusted_close, None);
-        assert_eq!(msft.currency, QuoteCurrency::Unspecified);
-        assert!(!msft.currency.is_usd());
-        assert_eq!(msft.location, "line:2");
+        check_eq!(msft.raw_close, Decimal::new(42010, 2));
+        check_eq!(msft.split_adjusted_close, None);
+        check_eq!(msft.currency, QuoteCurrency::Unspecified);
+        check!(!msft.currency.is_usd());
+        check_eq!(msft.location, "line:2");
 
         let jsonl = concat!(
             "{\"ticker\":\"AAPL\",\"date\":\"2026-12-04\",\"close\":\"195.50\",\"split_adjusted_close\":\"195.50\",\"volume\":45000000,\"currency\":\"USD\"}\n",
@@ -1549,19 +1549,19 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             .map(str::to_owned)
             .collect();
         let rows = parse_grouped_daily_payload(&jsonl_payload, &tickers)?;
-        assert_eq!(rows.len(), 3);
+        check_eq!(rows.len(), 3);
         let nvda = rows
             .get(1)
             .ok_or_else(|| Error::Integrity("missing NVDA".into()))?;
-        assert_eq!(nvda.location, "line:2");
-        assert_eq!(nvda.split_adjusted_close, None);
-        assert_eq!(nvda.currency, QuoteCurrency::Usd);
-        assert!(nvda.currency.is_usd());
+        check_eq!(nvda.location, "line:2");
+        check_eq!(nvda.split_adjusted_close, None);
+        check_eq!(nvda.currency, QuoteCurrency::Usd);
+        check!(nvda.currency.is_usd());
         let shop = rows
             .get(2)
             .ok_or_else(|| Error::Integrity("missing SHOP".into()))?;
-        assert_eq!(shop.currency, QuoteCurrency::NonUsd("CAD".into()));
-        assert!(!shop.currency.is_usd());
+        check_eq!(shop.currency, QuoteCurrency::NonUsd("CAD".into()));
+        check!(!shop.currency.is_usd());
         Ok(())
     }
 
@@ -1575,7 +1575,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             "grouped_daily/dup.csv",
             "ticker,date,close,currency\nBRK.B,2026-12-04,475.00,USD\nBRK-B,2026-12-04,475.00,USD\n",
         )?;
-        assert!(matches!(
+        check!(matches!(
             parse_grouped_daily_csv(&dup, &tickers),
             Err(Error::Source(_))
         ));
@@ -1584,7 +1584,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             "grouped_daily/zero.jsonl",
             "{\"ticker\":\"AAPL\",\"date\":\"2026-12-04\",\"close\":\"0\",\"currency\":\"USD\"}\n",
         )?;
-        assert!(matches!(
+        check!(matches!(
             parse_grouped_daily_jsonl(&zero, &tickers),
             Err(Error::Source(_))
         ));
@@ -1593,7 +1593,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             "grouped_daily/date.csv",
             "ticker,date,close,currency\nAAPL,2026-02-30,195.00,USD\n",
         )?;
-        assert!(matches!(
+        check!(matches!(
             parse_grouped_daily_csv(&bad_date, &tickers),
             Err(Error::Invalid(_))
         ));
@@ -1603,7 +1603,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             oversized.push_str(&format!("S{idx:05},2026-12-04,10.00,USD\n"));
         }
         let over_payload = make_payload("grouped_daily/too_many.csv", &oversized)?;
-        assert!(matches!(
+        check!(matches!(
             parse_grouped_daily_csv(&over_payload, &tickers),
             Err(Error::Limit(_))
         ));
@@ -1623,7 +1623,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             source: "alpaca:corporate_actions".into(),
             limitation: Some("unverified".into()),
         };
-        assert!(matches!(
+        check!(matches!(
             apply_verified_splits(
                 Decimal::from(400),
                 "2020-01-31",
@@ -1639,7 +1639,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             limitation: None,
             ..unverified
         };
-        assert_eq!(
+        check_eq!(
             apply_verified_splits(
                 Decimal::from(400),
                 "2020-01-31",
@@ -1649,7 +1649,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             )?,
             Decimal::from(10)
         );
-        assert_eq!(
+        check_eq!(
             apply_verified_splits(
                 Decimal::from(120),
                 "2024-06-10",
@@ -1663,7 +1663,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             make_split("2022-01-15", 1, 3),
             make_split("2024-01-15", 3, 1),
         ];
-        assert_eq!(
+        check_eq!(
             apply_verified_splits(
                 Decimal::from(10),
                 "2021-12-31",
@@ -1677,7 +1677,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         let too_many_splits: Vec<Split> = (0..MAX_SPLITS_PER_TICKER.saturating_add(1))
             .map(|_| make_split("2024-01-15", 2, 1))
             .collect();
-        assert!(matches!(
+        check!(matches!(
             apply_verified_splits(
                 Decimal::from(10),
                 "2021-12-31",
@@ -1723,13 +1723,13 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         let aapl = built
             .get("AAPL")
             .ok_or_else(|| Error::Integrity("missing AAPL".into()))?;
-        assert_eq!(aapl.price_date.as_deref(), Some("2026-12-04"));
+        check_eq!(aapl.price_date.as_deref(), Some("2026-12-04"));
         match &aapl.price {
             Observation::Value { amount, provenance } => {
-                assert_eq!(*amount, Decimal::new(25000, 2));
-                assert_eq!(provenance.unit, "USD_per_share");
-                assert_eq!(provenance.location, "line:2");
-                assert_eq!(
+                check_eq!(*amount, Decimal::new(25000, 2));
+                check_eq!(provenance.unit, "USD_per_share");
+                check_eq!(provenance.location, "line:2");
+                check_eq!(
                     provenance.payload_hash,
                     payloads
                         .get(4)
@@ -1745,32 +1745,32 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
             .price_history
             .as_ref()
             .ok_or_else(|| Error::Integrity("missing AAPL history".into()))?;
-        assert_eq!(history.source, "grouped_daily:flat_file");
-        assert!(history.complete);
-        assert_eq!(history.payload_hashes.len(), 5);
-        assert_eq!(history.raw_monthly.len(), 4);
-        assert_eq!(history.split_adjusted_monthly, history.raw_monthly);
-        assert_eq!(history.daily_endpoints.len(), 4);
+        check_eq!(history.source, "grouped_daily:flat_file");
+        check!(history.complete);
+        check_eq!(history.payload_hashes.len(), 5);
+        check_eq!(history.raw_monthly.len(), 4);
+        check_eq!(history.split_adjusted_monthly, history.raw_monthly);
+        check_eq!(history.daily_endpoints.len(), 4);
 
         let raw_hist = built
             .get("RAWONLY")
             .and_then(|d| d.price_history.as_ref())
             .ok_or_else(|| Error::Integrity("missing RAWONLY history".into()))?;
-        assert!(!raw_hist.complete);
-        assert_eq!(raw_hist.raw_monthly.len(), 1);
-        assert!(raw_hist.split_adjusted_monthly.is_empty());
-        assert!(raw_hist.daily_endpoints.is_empty());
+        check!(!raw_hist.complete);
+        check_eq!(raw_hist.raw_monthly.len(), 1);
+        check!(raw_hist.split_adjusted_monthly.is_empty());
+        check!(raw_hist.daily_endpoints.is_empty());
 
         let foreign = built
             .get("FOREIGN")
             .ok_or_else(|| Error::Integrity("missing FOREIGN".into()))?;
-        assert_eq!(foreign.price_date, None);
-        assert!(matches!(foreign.price, Observation::Missing { .. }));
-        assert!(foreign.price_history.is_none());
+        check_eq!(foreign.price_date, None);
+        check!(matches!(foreign.price, Observation::Missing { .. }));
+        check!(foreign.price_history.is_none());
 
         let sample = make_payload("grouped_daily/2026-12-04.csv", "ticker,date,close\n")?;
         let excess_payloads = vec![sample; MAX_GROUPED_DATES.saturating_add(1)];
-        assert!(matches!(
+        check!(matches!(
             build_grouped_daily_market_data(&excess_payloads, &tickers, "2026-12-04"),
             Err(Error::Limit(_))
         ));
@@ -1790,7 +1790,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         )?;
 
         let mut bad_ts_collector = Collector::new(1, None);
-        assert!(matches!(
+        check!(matches!(
             load_grouped_daily_directory(
                 dir.path(),
                 &["2026-12-03".into()],
@@ -1809,20 +1809,20 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         let retrieved_at = "2026-12-05T00:00:00Z";
         let payloads =
             load_grouped_daily_directory(dir.path(), &dates, retrieved_at, &mut collector)?;
-        assert_eq!(payloads.len(), 2);
-        assert!(
+        check_eq!(payloads.len(), 2);
+        check!(
             payloads
                 .iter()
                 .all(|p| p.reference.retrieved_at == retrieved_at)
         );
-        assert!(
+        check!(
             collector
                 .references
                 .iter()
                 .all(|r| r.dataset == Dataset::GroupedDailyPrices)
         );
-        assert_eq!(collector.attempts.len(), 3);
-        assert_eq!(
+        check_eq!(collector.attempts.len(), 3);
+        check_eq!(
             collector
                 .attempts
                 .first()
@@ -1830,14 +1830,14 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
                 .state,
             AttemptState::Failed
         );
-        assert_eq!(collector.gaps.len(), 1);
+        check_eq!(collector.gaps.len(), 1);
 
         std::fs::write(
             dir.path().join("2026-12-04.csv"),
             "ticker,date,close,currency\nAAPL,2026-12-04,195.50,USD\n",
         )?;
         let mut clean_collector = Collector::new(1, None);
-        assert!(matches!(
+        check!(matches!(
             load_grouped_daily_directory(
                 dir.path(),
                 &["2026-12-04".into()],
@@ -1860,20 +1860,20 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         tickers.push(String::new());
         tickers.push("BAD$SYM".into());
         let plan = plan_alpaca_batches(&tickers)?;
-        assert_eq!(plan.total_tickers, 6_000);
-        assert_eq!(plan.batch_count, 60);
-        assert_eq!(plan.batches.len(), 60);
+        check_eq!(plan.total_tickers, 6_000);
+        check_eq!(plan.batch_count, 60);
+        check_eq!(plan.batches.len(), 60);
         for batch in &plan.batches {
-            assert_eq!(batch.len(), SYMBOLS_PER_QUERY);
+            check_eq!(batch.len(), SYMBOLS_PER_QUERY);
         }
-        assert_eq!(
+        check_eq!(
             plan.batches
                 .first()
                 .and_then(|b| b.first())
                 .map(String::as_str),
             Some("T0000")
         );
-        assert_eq!(
+        check_eq!(
             plan.batches
                 .last()
                 .and_then(|b| b.last())
@@ -1884,7 +1884,7 @@ BRK-A,2026-12-04,712500.00,712500.00,1500,USD
         let too_many: Vec<String> = (0..MAX_US_BATCH_TICKERS.saturating_add(1))
             .map(|idx| format!("X{idx:05}"))
             .collect();
-        assert!(matches!(
+        check!(matches!(
             plan_alpaca_batches(&too_many),
             Err(Error::Limit(_))
         ));

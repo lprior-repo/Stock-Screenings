@@ -1093,154 +1093,154 @@ mod tests {
     }
 
     #[test]
-    fn recovers_standalone_risk_title_with_body_and_skips_navigation() {
+    fn recovers_standalone_risk_title_with_body_and_skips_navigation()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = "<div>TABLE OF CONTENTS</div><div><a href=\"#risk\">Item 1A Risk Factors .... 3</a></div><div style=\"position:absolute;font-weight:bold\">ITEM 1A. Risk Factors</div><div>Customers, products, and operations face changing demand, regulatory and supplier risks during the current reporting period.</div>";
-        let sections =
-            extract("deep", &[1, 2, 5, 6], html).expect("body risk heading should recover");
-        assert!(
+        let sections = extract("deep", &[1, 2, 5, 6], html)?;
+        check!(
             sections
                 .iter()
                 .any(|section| section.title.to_ascii_lowercase().contains("risk factors"))
         );
-        assert!(
+        check!(
             sections
                 .iter()
                 .any(|section| section.text.contains("changing demand"))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn recovers_run_in_risk_title_and_adjacent_body() {
+    fn recovers_run_in_risk_title_and_adjacent_body()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = "<div><span style=\"font-weight:bold\">RISK FACTORS.</span><span>Supply disruptions may materially affect customer demand, operating costs, and expected results in the markets served by the company.</span></div>";
-        let sections = extract("deep", &[5], html).expect("run-in risk heading should recover");
-        assert!(
+        let sections = extract("deep", &[5], html)?;
+        check!(
             sections
                 .iter()
                 .any(|section| section.text.contains("Supply disruptions"))
         );
+
+        Ok(())
     }
 
     #[test]
-    fn recovers_colored_standalone_risk_title_and_keeps_source_line_base() {
+    fn recovers_colored_standalone_risk_title_and_keeps_source_line_base()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = "<div>front matter</div>\n<div style=\"color:red;font-size:20pt\">Risk Factors</div>\n<div>Customer demand changes and supplier disruptions may increase costs and reduce our operating results.</div>";
-        let sections = extract("deep", &[5], html).expect("colored risk title should recover");
+        let sections = extract("deep", &[5], html)?;
         let section = sections
             .iter()
             .find(|section| section.title.eq_ignore_ascii_case("Risk Factors"))
-            .expect("risk title should be retained");
-        assert_eq!(section.start_line, 2);
-        assert_eq!(section.end_line, 3);
-        assert!(section.text.contains("supplier disruptions"));
+            .ok_or_else(|| std::io::Error::other("risk title should be retained"))?;
+        check_eq!(section.start_line, 2);
+        check_eq!(section.end_line, 3);
+        check!(section.text.contains("supplier disruptions"));
+
+        Ok(())
     }
 
     #[test]
-    fn recovered_end_line_uses_raw_source_boundaries() {
+    fn recovered_end_line_uses_raw_source_boundaries()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = "<div style=\"font-weight:bold\">Risk Factors</div>\n<p>Suppliers, customers, and operations face material risks.\nThese risks may increase costs and reduce demand.</p>\n<section><p>Unrelated content.</p></section>";
-        let sections = extract("deep", &[5], html).expect("bounded visible body");
+        let sections = extract("deep", &[5], html)?;
         let section = sections
             .iter()
             .find(|section| section.title.eq_ignore_ascii_case("Risk Factors"))
-            .expect("recovered risk section");
-        assert_eq!(section.start_line, 1);
-        assert_eq!(section.end_line, 3);
-        assert!(!section.text.contains("Unrelated content"));
+            .ok_or_else(|| std::io::Error::other("recovered risk section"))?;
+        check_eq!(section.start_line, 1);
+        check_eq!(section.end_line, 3);
+        check!(!section.text.contains("Unrelated content"));
+
+        Ok(())
     }
 
     #[test]
-    fn recovers_two_cell_item_1a_title_but_not_linked_toc_or_reference_table() {
+    fn recovers_two_cell_item_1a_title_but_not_linked_toc_or_reference_table()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let body = "<table><tr><td><a href=\"#\">Item 1A.</a></td><td><b>Risk Factors</b></td></tr></table><p></p><p>These risks may reduce customer demand, disrupt products, and affect our financial results when suppliers, customers, or competitors change their practices.</p>";
-        let sections = extract("deep", &[1, 2], body).expect("two-cell body title should recover");
-        assert!(
+        let sections = extract("deep", &[1, 2], body)?;
+        check!(
             sections
                 .iter()
                 .any(|section| section.text.contains("reduce customer demand"))
         );
 
         let toc = "<table><tr><td><a href=\"#item1a\">Item 1A Risk Factors</a></td><td>12</td></tr></table><p>See Item 1A incorporated by reference.</p>";
-        assert!(
-            super::recoverable_headings(toc, &["risk"], false)
-                .expect("scan linked TOC")
-                .is_empty()
-        );
+        check!(super::recoverable_headings(toc, &["risk"], false)?.is_empty());
 
         let reference = "<table><tr><td>Item 1A.</td><td><b>Risk Factors</b></td></tr></table><p>Incorporated by reference from the annual report.</p>";
-        assert!(
-            super::recoverable_headings(reference, &["risk"], false)
-                .expect("scan reference row")
-                .is_empty()
-        );
+        check!(super::recoverable_headings(reference, &["risk"], false)?.is_empty());
+
+        Ok(())
     }
 
     #[test]
-    fn deep12_falls_back_from_amendment_style_pay_to_business_economics() {
+    fn deep12_falls_back_from_amendment_style_pay_to_business_economics()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<div style=\"font-weight:bold\">Compensation Committee Report</div><div>Our executive compensation program links salary, equity awards, and ethics rules to responsible conduct.</div>",
             "<div style=\"font-weight:bold\">Business</div>",
             "<div>We operate an online marketplace connecting merchants with consumers and provide delivery, advertising, and commerce services.</div>"
         );
-        let sections = extract("deep", &[1, 2], html)
-            .expect("substantive business section should replace pay-only section");
-        assert!(sections.iter().any(|section| {
+        let sections = extract("deep", &[1, 2], html)?;
+        check!(sections.iter().any(|section| {
             section.title.eq_ignore_ascii_case("Business")
                 && section.text.contains("online marketplace")
         }));
 
         let compensation_only = "<div style=\"font-weight:bold\">Compensation Committee Report</div><div>Our executive compensation program links salary, equity awards, and ethics rules to responsible conduct.</div>";
-        assert!(extract("deep", &[1, 2], compensation_only).is_err());
+        check!(extract("deep", &[1, 2], compensation_only).is_err());
+
+        Ok(())
     }
 
     #[test]
-    fn structural_fallback_never_uses_body_inside_link_or_hidden_markup() {
+    fn structural_fallback_never_uses_body_inside_link_or_hidden_markup()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let linked = "<div><a href=\"#risk\"><span style=\"font-weight:bold\">Risk Factors</span></a></div><div>Risk exposures may affect customers and suppliers across our business.</div>";
-        assert!(extract("deep", &[5], linked).is_err());
+        check!(extract("deep", &[5], linked).is_err());
 
         let hidden = "<div style=\"display:none\"><div style=\"font-weight:bold\">Risk Factors</div><div>Risk exposures may affect customers and suppliers across our business.</div></div>";
-        assert!(extract("deep", &[5], hidden).is_err());
+        check!(extract("deep", &[5], hidden).is_err());
 
         let data_attribute = "<div data-style=\"display:none\"><div style=\"font-weight:bold\">Risk Factors</div><div>Risk exposures may affect customers and suppliers across our business.</div></div>";
-        let visible_data_attribute = extract("deep", &[5], data_attribute)
-            .expect("data-style is not an HTML visibility rule");
-        assert!(
+        let visible_data_attribute = extract("deep", &[5], data_attribute)?;
+        check!(
             visible_data_attribute
                 .iter()
                 .any(|section| section.text.contains("Risk exposures"))
         );
 
         let borrowed_body = "<section><div style=\"font-weight:bold\">Risk Factors</div></section><p>Risk exposure affects suppliers and customers throughout operations.</p>";
-        assert!(
-            super::recoverable_headings(borrowed_body, &["risk"], false)
-                .expect("scan unrelated following body")
-                .is_empty()
-        );
+        check!(super::recoverable_headings(borrowed_body, &["risk"], false)?.is_empty());
 
         let reference = "<div style=\"font-weight:bold\">Risk Factors</div><p>See the annual report and incorporated information for the listed risks.</p><p>Risk events may reduce demand and increase costs for our products.</p>";
-        assert!(
-            super::recoverable_headings(reference, &["risk"], false)
-                .expect("scan reference-first section")
-                .is_empty()
-        );
+        check!(super::recoverable_headings(reference, &["risk"], false)?.is_empty());
 
         let nested_hidden = "<div style=\"font-weight:bold\">Risk Factors</div><p><span hidden>hidden narrative about risk exposures, customers, and suppliers</span></p>";
-        assert!(
-            super::recoverable_headings(nested_hidden, &["risk"], false)
-                .expect("scan nested hidden body")
-                .is_empty()
-        );
+        check!(super::recoverable_headings(nested_hidden, &["risk"], false)?.is_empty());
 
         let parent_boundary = "<section><div style=\"font-weight:bold\">Risk Factors</div><p>General.</p></section><section><p>Risk exposures affect suppliers, customers, and operations across our business.</p></section>";
-        let scoped = super::recoverable_headings(parent_boundary, &["risk"], false)
-            .expect("scan bounded body");
-        assert_eq!(scoped.len(), 1);
-        assert!(
+        let scoped = super::recoverable_headings(parent_boundary, &["risk"], false)?;
+        check_eq!(scoped.len(), 1);
+        check!(
             parent_boundary
-                .get(scoped[0].section_end..)
+                .get(
+                    scoped
+                        .first()
+                        .ok_or_else(|| std::io::Error::other("missing scoped"))?
+                        .section_end..
+                )
                 .is_some_and(|suffix| suffix.contains("Risk exposures")),
             "the candidate boundary must stop before the unrelated sibling section"
         );
 
         let script = "<script>const fake = '<div style=\\\"font-weight:bold\\\">Risk Factors</div>';</script><div style=\"font-weight:bold\">Risk Factors</div><p>Supply risks can affect customer demand and product availability.</p>";
-        let sections = extract("deep", &[5], script).expect("visible section after script");
-        assert!(
+        let sections = extract("deep", &[5], script)?;
+        check!(
             sections
                 .iter()
                 .any(|section| section.text.contains("Supply risks"))
@@ -1250,24 +1250,29 @@ mod tests {
             "<div style=\"font-weight:bold\" data-x=\"{}\">Risk Factors</div><p>Supply risks can affect customer demand and product availability.</p>",
             "x".repeat(16 * 1024)
         );
-        assert!(matches!(
+        check!(matches!(
             extract("deep", &[5], &overlong_tag),
             Err(Error::Limit(_))
         ));
+
+        Ok(())
     }
 
     #[test]
-    fn light_fallback_keeps_business_like_bodies_and_excludes_deal_labels() {
+    fn light_fallback_keeps_business_like_bodies_and_excludes_deal_labels()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let business = "<div style=\"font-weight:bold\">Products and Services</div><div>Our software platform serves customers in the energy and manufacturing markets and supports their operating workflows.</div>";
-        let sections = extract("light", &[], business).expect("business section should recover");
-        assert!(
+        let sections = extract("light", &[], business)?;
+        check!(
             sections
                 .iter()
                 .any(|section| section.title.contains("Products"))
         );
 
         let deal = "<div style=\"font-weight:bold\">Business Acquisition</div><div>The transaction was completed during the year after the buyer acquired a regional distributor and transferred employees and customer contracts.</div>";
-        assert!(extract("light", &[], deal).is_err());
+        check!(extract("light", &[], deal).is_err());
+
+        Ok(())
     }
 
     #[test]

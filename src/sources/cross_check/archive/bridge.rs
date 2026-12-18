@@ -291,14 +291,14 @@ mod tests {
     fn lease_diagnostic_preserves_nonzero_residual_and_requires_both_components() -> Result<()> {
         let feed = [("totalDebt", 117), ("capitalLeaseObligations", 17)];
         let mut facts = vec![("FinanceLeaseLiability", 10)];
-        assert!(compare("totalDebt", &facts, &feed, 100)?.is_none());
+        check!(compare("totalDebt", &facts, &feed, 100)?.is_none());
         facts.push(("OperatingLeaseLiability", 8));
         let result = compare("totalDebt", &facts, &feed, 100)?;
-        assert_eq!(
+        check_eq!(
             result.as_ref().and_then(|v| v.get("residual")),
             Some(&json!("-1"))
         );
-        assert!(compare("totalDebt", &facts, &feed, 99)?.is_none());
+        check!(compare("totalDebt", &facts, &feed, 99)?.is_none());
         Ok(())
     }
 
@@ -322,15 +322,15 @@ mod tests {
             ),
         ];
         let result = compare("revenue", &facts, &provider, 100)?;
-        assert_eq!(
+        check_eq!(
             result.as_ref().and_then(|v| v.get("residual")),
             Some(&json!("-1"))
         );
-        assert!(compare("revenue", &facts, &provider, 99)?.is_none());
+        check!(compare("revenue", &facts, &provider, 99)?.is_none());
         if let Some((_, value)) = facts.last_mut() {
             *value = 61;
         }
-        assert!(compare("revenue", &facts, &provider, 100)?.is_none());
+        check!(compare("revenue", &facts, &provider, 100)?.is_none());
         Ok(())
     }
 }

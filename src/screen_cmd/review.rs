@@ -423,18 +423,18 @@ mod tests {
             ]
         });
         let summary = summarize(&serde_json::to_vec(&report)?, "example", 5, 7)?;
-        assert_eq!(summary.nasdaq_ratios.display(), "0 / 1 / 1");
-        assert_eq!(summary.annual_fields.display(), "0 / 0 / 1");
-        assert_eq!(summary.provider_arithmetic.display(), "1 / 0 / 0");
-        assert_eq!(summary.provider_vs_sec.display(), "0 / 1 / 0");
-        assert_eq!(summary.disagreements.len(), 3);
-        assert!(
+        check_eq!(summary.nasdaq_ratios.display(), "0 / 1 / 1");
+        check_eq!(summary.annual_fields.display(), "0 / 0 / 1");
+        check_eq!(summary.provider_arithmetic.display(), "1 / 0 / 0");
+        check_eq!(summary.provider_vs_sec.display(), "0 / 1 / 0");
+        check_eq!(summary.disagreements.len(), 3);
+        check!(
             summary
                 .disagreements
                 .iter()
                 .any(|d| d.contains("two 327.67999"))
         );
-        assert!(
+        check!(
             summary
                 .disagreements
                 .iter()
@@ -442,8 +442,8 @@ mod tests {
         );
         let mut md = String::new();
         render(&mut md, &BTreeMap::from([("TEST".into(), summary)]));
-        assert!(md.contains("non-reliance") && md.contains("2 more annual periods"));
-        assert!(!md.contains("one 327.68"));
+        check!(md.contains("non-reliance") && md.contains("2 more annual periods"));
+        check!(!md.contains("one 327.68"));
         Ok(())
     }
 }

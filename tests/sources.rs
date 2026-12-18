@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -49,7 +54,7 @@ fn isolated_fixture() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
         .get("payloads")
         .and_then(Value::as_array)
         .ok_or("fixture payloads absent")?;
-    assert!(payloads.len() < 64);
+    check!(payloads.len() < 64);
     for entry in payloads {
         let relative = entry
             .get("path")
@@ -66,66 +71,74 @@ fn isolated_fixture() -> Result<tempfile::TempDir, Box<dyn std::error::Error>> {
     Ok(temporary)
 }
 
-fn edit_json(path: &Path, edit: impl FnOnce(&mut Value)) -> TestResult {
+fn edit_json(path: &Path, edit: impl FnOnce(&mut Value) -> TestResult) -> TestResult {
     let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
-    edit(&mut value);
+    edit(&mut value)?;
     fs::write(path, serde_json::to_vec(&value)?)?;
     Ok(())
 }
 
-fn issuer_for<'a>(draft: &'a SnapshotDraft, ticker: &str) -> &'a Issuer {
+fn issuer_for<'a>(
+    draft: &'a SnapshotDraft,
+    ticker: &str,
+) -> std::result::Result<&'a Issuer, Box<dyn std::error::Error>> {
     let security = draft
         .snapshot
         .securities
         .iter()
         .find(|security| security.ticker == ticker)
-        .expect("synthetic security must remain accounted for");
-    draft
+        .ok_or_else(|| std::io::Error::other("synthetic security must remain accounted for"))?;
+    Ok(draft
         .snapshot
         .issuers
         .iter()
         .find(|issuer| issuer.id == security.issuer_id)
-        .expect("synthetic security must reference an issuer")
+        .ok_or_else(|| std::io::Error::other("synthetic security must reference an issuer"))?)
 }
 
-fn annual_field<'a>(issuer: &'a Issuer, field: &str) -> &'a Observation {
-    issuer
+fn annual_field<'a>(
+    issuer: &'a Issuer,
+    field: &str,
+) -> std::result::Result<&'a Observation, Box<dyn std::error::Error>> {
+    Ok(issuer
         .annuals
         .iter()
         .find(|annual| annual.fiscal_year == 2025)
         .and_then(|annual| annual.fields.get(field))
-        .expect("latest annual field must have an explicit observation state")
+        .ok_or_else(|| {
+            std::io::Error::other("latest annual field must have an explicit observation state")
+        })?)
 }
 
 #[test]
 fn fixture_refresh_is_explicitly_synthetic_and_deterministic() -> TestResult {
     let first = draft_from(&fixture_root())?;
     let second = draft_from(&fixture_root())?;
-    assert_eq!(first.snapshot.mode, SnapshotMode::Fixture);
-    assert!(!first.snapshot.universe.membership_complete);
-    assert_eq!(first.snapshot.securities.len(), 4);
-    assert_eq!(first.snapshot.issuers.len(), 3);
-    assert!(
+    check_eq!(first.snapshot.mode, SnapshotMode::Fixture);
+    check!(!first.snapshot.universe.membership_complete);
+    check_eq!(first.snapshot.securities.len(), 4);
+    check_eq!(first.snapshot.issuers.len(), 3);
+    check!(
         first
             .snapshot
             .issuers
             .iter()
             .all(|issuer| issuer.name.contains("Synthetic"))
     );
-    assert!(
+    check!(
         first
             .snapshot
             .gaps
             .iter()
             .any(|gap| gap.code == "synthetic_fixture")
     );
-    assert!(
+    check!(
         first
             .payloads
             .iter()
             .all(|payload| payload.reference.source.starts_with("synthetic:"))
     );
-    assert_eq!(
+    check_eq!(
         canonical_bytes(&first.snapshot)?,
         canonical_bytes(&second.snapshot)?
     );
@@ -140,18 +153,18 @@ fn dual_class_securities_share_one_statement_history_and_keep_distinct_prices() 
         .securities
         .iter()
         .find(|security| security.ticker == "SYN.A")
-        .unwrap();
+        .ok_or_else(|| std::io::Error::other("expected draft"))?;
     let class_b = draft
         .snapshot
         .securities
         .iter()
         .find(|security| security.ticker == "SYN.B")
-        .unwrap();
-    assert_eq!(class_a.issuer_id, class_b.issuer_id);
-    assert_eq!(class_a.price.amount(), Some(Decimal::new(3125, 2)));
-    assert_eq!(class_b.price.amount(), Some(Decimal::new(3075, 2)));
-    assert_eq!(issuer_for(&draft, "SYN.A").annuals.len(), 11);
-    assert!(
+        .ok_or_else(|| std::io::Error::other("expected draft"))?;
+    check_eq!(class_a.issuer_id, class_b.issuer_id);
+    check_eq!(class_a.price.amount(), Some(Decimal::new(3125, 2)));
+    check_eq!(class_b.price.amount(), Some(Decimal::new(3075, 2)));
+    check_eq!(issuer_for(&draft, "SYN.A")?.annuals.len(), 11);
+    check!(
         !draft
             .payloads
             .iter()
@@ -164,33 +177,33 @@ fn dual_class_securities_share_one_statement_history_and_keep_distinct_prices() 
 #[test]
 fn reported_zero_null_absence_and_signed_cash_flows_are_distinct() -> TestResult {
     let draft = draft_from(&fixture_root())?;
-    let complete = issuer_for(&draft, "FULL");
-    let short = issuer_for(&draft, "SHORT");
-    assert_eq!(
-        annual_field(complete, "interestExpense").amount(),
+    let complete = issuer_for(&draft, "FULL")?;
+    let short = issuer_for(&draft, "SHORT")?;
+    check_eq!(
+        annual_field(complete, "interestExpense")?.amount(),
         Some(Decimal::ZERO)
     );
-    assert_eq!(
-        annual_field(complete, "capitalExpenditure").amount(),
+    check_eq!(
+        annual_field(complete, "capitalExpenditure")?.amount(),
         Some(Decimal::from(-5_000_000))
     );
-    assert!(matches!(
-        annual_field(short, "interestExpense"),
+    check!(matches!(
+        annual_field(short, "interestExpense")?,
         Observation::Missing { .. }
     ));
-    assert!(matches!(
-        annual_field(short, "cashAndCashEquivalents"),
+    check!(matches!(
+        annual_field(short, "cashAndCashEquivalents")?,
         Observation::Missing { .. }
     ));
-    assert_eq!(short.id, "provisional:SHORT");
-    assert!(
+    check_eq!(short.id, "provisional:SHORT");
+    check!(
         draft
             .snapshot
             .gaps
             .iter()
             .any(|gap| gap.code == "provisional_issuer_identity")
     );
-    assert!(
+    check!(
         draft
             .snapshot
             .gaps
@@ -204,7 +217,7 @@ fn reported_zero_null_absence_and_signed_cash_flows_are_distinct() -> TestResult
 #[test]
 fn observations_reference_received_bytes_without_decimal_rounding() -> TestResult {
     let draft = draft_from(&fixture_root())?;
-    let check = |observation: &Observation| {
+    let check = |observation: &Observation| -> TestResult {
         if let Observation::Value { provenance, .. } = observation {
             let payload = draft
                 .payloads
@@ -213,30 +226,33 @@ fn observations_reference_received_bytes_without_decimal_rounding() -> TestResul
                     payload.reference.hash == provenance.payload_hash
                         && payload.reference.source == provenance.source
                 })
-                .expect("every number must reference stored source bytes");
-            assert_eq!(provenance.retrieved_at, payload.reference.retrieved_at);
-            assert!(!provenance.location.is_empty());
-            assert!(!provenance.unit.is_empty());
-            assert_eq!(sha256(&payload.bytes), provenance.payload_hash);
+                .ok_or_else(|| {
+                    std::io::Error::other("every number must reference stored source bytes")
+                })?;
+            check_eq!(provenance.retrieved_at, payload.reference.retrieved_at);
+            check!(!provenance.location.is_empty());
+            check!(!provenance.unit.is_empty());
+            check_eq!(sha256(&payload.bytes), provenance.payload_hash);
         }
+        Ok(())
     };
     for issuer in &draft.snapshot.issuers {
         for annual in &issuer.annuals {
             for observation in annual.fields.values() {
-                check(observation);
+                check(observation)?;
             }
         }
     }
     for security in &draft.snapshot.securities {
-        check(&security.price);
+        check(&security.price)?;
         for split in &security.splits {
-            check(&split.numerator);
-            check(&split.denominator);
+            check(&split.numerator)?;
+            check(&split.denominator)?;
         }
     }
     for series in &draft.snapshot.macro_series {
         for observation in &series.observations {
-            check(&observation.value);
+            check(&observation.value)?;
         }
     }
     let price = draft
@@ -244,29 +260,29 @@ fn observations_reference_received_bytes_without_decimal_rounding() -> TestResul
         .securities
         .iter()
         .find(|security| security.ticker == "FULL")
-        .unwrap();
-    assert_eq!(price.price.amount(), Some(Decimal::new(85125, 3)));
+        .ok_or_else(|| std::io::Error::other("expected draft"))?;
+    check_eq!(price.price.amount(), Some(Decimal::new(85125, 3)));
     let yield_series = draft
         .snapshot
         .macro_series
         .iter()
         .find(|series| series.series_id == "BAMLC0A0CMEY")
-        .unwrap();
-    assert!(
+        .ok_or_else(|| std::io::Error::other("expected draft"))?;
+    check!(
         yield_series
             .observations
             .iter()
             .any(|observation| observation.date == "2026-11-24"
                 && observation.value.amount() == Some(Decimal::ZERO))
     );
-    assert!(
+    check!(
         yield_series
             .observations
             .iter()
             .any(|observation| observation.date == "2026-11-26"
                 && matches!(observation.value, Observation::Missing { .. }))
     );
-    assert!(
+    check!(
         yield_series
             .observations
             .iter()
@@ -283,20 +299,20 @@ fn malformed_statement_payload_is_preserved_and_named_as_a_gap() -> TestResult {
     fs::write(fixture.path().join("fmp/FULL/income.json"), malformed)?;
     let draft = draft_from(fixture.path())?;
     let hash = sha256(malformed);
-    assert!(
+    check!(
         draft
             .payloads
             .iter()
             .any(|payload| payload.reference.hash == hash && payload.bytes == malformed)
     );
-    assert!(
+    check!(
         draft
             .snapshot
             .gaps
             .iter()
             .any(|gap| gap.dataset == Dataset::Income && gap.code == "parse_error")
     );
-    assert_eq!(draft.snapshot.securities.len(), 4);
+    check_eq!(draft.snapshot.securities.len(), 4);
     Ok(())
 }
 
@@ -308,20 +324,22 @@ fn denied_endpoint_body_survives_with_an_entitlement_gap() -> TestResult {
     edit_json(&fixture.path().join("manifest.json"), |manifest| {
         let entry = manifest["payloads"]
             .as_array_mut()
-            .unwrap()
+            .ok_or_else(|| std::io::Error::other("expected manifest[\"payloads\"]"))?
             .iter_mut()
             .find(|entry| entry["dataset"] == "income" && entry["subject"] == "FULL")
-            .unwrap();
+            .ok_or_else(|| std::io::Error::other("expected manifest[\"payloads\"]"))?;
         entry["status"] = Value::from(403);
+
+        Ok(())
     })?;
     let draft = draft_from(fixture.path())?;
-    assert!(
+    check!(
         draft
             .payloads
             .iter()
             .any(|payload| payload.reference.hash == sha256(denied))
     );
-    assert!(
+    check!(
         draft
             .snapshot
             .gaps
@@ -337,14 +355,18 @@ fn denied_endpoint_body_survives_with_an_entitlement_gap() -> TestResult {
 fn invalid_numeric_field_does_not_become_zero() -> TestResult {
     let fixture = isolated_fixture()?;
     edit_json(&fixture.path().join("fmp/FULL/income.json"), |income| {
-        income[0]["revenue"] = Value::Bool(false);
+        *income
+            .pointer_mut("/0/revenue")
+            .ok_or("missing /0/revenue")? = Value::Bool(false);
+
+        Ok(())
     })?;
     let draft = draft_from(fixture.path())?;
-    assert!(matches!(
-        annual_field(issuer_for(&draft, "FULL"), "revenue"),
+    check!(matches!(
+        annual_field(issuer_for(&draft, "FULL")?, "revenue")?,
         Observation::Missing { .. }
     ));
-    assert!(
+    check!(
         draft
             .snapshot
             .gaps
@@ -360,7 +382,7 @@ fn empty_and_malformed_membership_cannot_publish_an_empty_success() -> TestResul
         let fixture = isolated_fixture()?;
         fs::write(fixture.path().join("fmp/constituents.json"), body)?;
         fs::write(fixture.path().join("etf/holdings.csv"), b"ticker,name\n")?;
-        assert!(draft_from(fixture.path()).is_err());
+        check!(draft_from(fixture.path()).is_err());
     }
     Ok(())
 }
@@ -371,10 +393,10 @@ fn membership_cross_check_disagreement_lists_both_directions() -> TestResult {
     fs::write(fixture.path().join("etf/holdings.csv"),
         b"ticker,name\nFULL,Synthetic Complete Industrial\nSHORT,Synthetic Short History Labs\nSYN.A,Synthetic Dual Class Industries\nEXTRA,Synthetic Extra Holding\n")?;
     let draft = draft_from(fixture.path())?;
-    assert!(!draft.snapshot.universe.membership_complete);
-    assert_eq!(draft.snapshot.universe.etf_only, vec!["EXTRA"]);
-    assert_eq!(draft.snapshot.universe.feed_only, vec!["SYN-B"]);
-    assert!(
+    check!(!draft.snapshot.universe.membership_complete);
+    check_eq!(draft.snapshot.universe.etf_only, vec!["EXTRA"]);
+    check_eq!(draft.snapshot.universe.feed_only, vec!["SYN-B"]);
+    check!(
         draft
             .snapshot
             .gaps
@@ -391,32 +413,34 @@ fn partially_dated_holdings_cannot_establish_the_effective_date() -> TestResult 
         if let Some(payloads) = manifest["payloads"].as_array_mut() {
             payloads.retain(|entry| entry["dataset"] != "constituents");
         }
+
+        Ok(())
     })?;
     fs::write(
         fixture.path().join("etf/holdings.csv"),
         b"ticker,name,as_of\nETFONLY,Synthetic ETF Only One,2026-12-02\nETFSECOND,Synthetic ETF Only Two,\n",
     )?;
     let draft = draft_from(fixture.path())?;
-    assert!(!draft.snapshot.universe.membership_complete);
-    assert_eq!(draft.snapshot.securities.len(), 2);
-    assert!(
+    check!(!draft.snapshot.universe.membership_complete);
+    check_eq!(draft.snapshot.securities.len(), 2);
+    check!(
         draft
             .snapshot
             .securities
             .iter()
             .any(|security| security.ticker == "ETFONLY")
     );
-    assert!(
+    check!(
         draft
             .snapshot
             .securities
             .iter()
             .any(|security| security.ticker == "ETFSECOND")
     );
-    assert!(draft.snapshot.gaps.iter().any(|gap| {
+    check!(draft.snapshot.gaps.iter().any(|gap| {
         gap.dataset == Dataset::EtfHoldings && gap.code == "holdings_effective_date_unverified"
     }));
-    assert!(
+    check!(
         !draft
             .snapshot
             .universe
@@ -439,6 +463,8 @@ fn official_sec_ticker_map_resolves_only_unconflicted_ciks_with_provenance() -> 
                 }
             }
         }
+
+        Ok(())
     })?;
     fs::create_dir_all(fixture.path().join("sec"))?;
     let ticker_bytes = br#"{"0":{"cik_str":1,"ticker":"SYN-A","title":"Synthetic Dual Class Industries"},"1":{"cik_str":1,"ticker":"SYN-B","title":"Synthetic Dual Class Industries"},"2":{"cik_str":9,"ticker":"FULL","title":"Synthetic Complete Industrial"},"3":{"cik_str":3,"ticker":"SHORT","title":"Synthetic Short History Labs"}}"#;
@@ -458,6 +484,8 @@ fn official_sec_ticker_map_resolves_only_unconflicted_ciks_with_provenance() -> 
                 "endpoint": "files/company_tickers.json"
             }));
         }
+
+        Ok(())
     })?;
 
     let mut draft = draft_from(fixture.path())?;
@@ -467,7 +495,7 @@ fn official_sec_ticker_map_resolves_only_unconflicted_ciks_with_provenance() -> 
         .iter()
         .find(|security| security.ticker == "SHORT")
         .ok_or("SHORT security missing")?;
-    assert_eq!(short.issuer_id, "cik:0000000003");
+    check_eq!(short.issuer_id, "cik:0000000003");
     let short_issuer = draft
         .snapshot
         .issuers
@@ -478,9 +506,9 @@ fn official_sec_ticker_map_resolves_only_unconflicted_ciks_with_provenance() -> 
         .cik_provenance
         .as_ref()
         .ok_or("resolved CIK has no provenance")?;
-    assert_eq!(provenance.location, "/3/cik_str");
-    assert_eq!(provenance.unit, "SEC CIK");
-    assert!(draft.snapshot.payloads.iter().any(|payload| {
+    check_eq!(provenance.location, "/3/cik_str");
+    check_eq!(provenance.unit, "SEC CIK");
+    check!(draft.snapshot.payloads.iter().any(|payload| {
         payload.dataset == Dataset::SecTickerMap
             && payload.hash == provenance.payload_hash
             && payload.source == provenance.source
@@ -492,11 +520,11 @@ fn official_sec_ticker_map_resolves_only_unconflicted_ciks_with_provenance() -> 
         .iter()
         .find(|security| security.ticker == "FULL")
         .ok_or("FULL security missing")?;
-    assert_eq!(full.issuer_id, "provisional:FULL");
-    assert!(draft.snapshot.gaps.iter().any(|gap| {
+    check_eq!(full.issuer_id, "provisional:FULL");
+    check!(draft.snapshot.gaps.iter().any(|gap| {
         gap.subject.as_deref() == Some("FULL") && gap.code == "issuer_identity_conflict"
     }));
-    assert!(!draft.snapshot.universe.membership_complete);
+    check!(!draft.snapshot.universe.membership_complete);
     let policy_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("policy.toml");
     let (_, policy_bytes) = policy::load(&policy_path)?;
     let policy_payload = RawPayload::new(
@@ -531,12 +559,14 @@ fn missing_membership_cross_check_is_explicit() -> TestResult {
     edit_json(&fixture.path().join("manifest.json"), |manifest| {
         manifest["payloads"]
             .as_array_mut()
-            .unwrap()
+            .ok_or_else(|| std::io::Error::other("expected manifest[\"payloads\"]"))?
             .retain(|entry| entry["dataset"] != "etf_holdings");
+
+        Ok(())
     })?;
     let draft = draft_from(fixture.path())?;
-    assert!(!draft.snapshot.universe.membership_complete);
-    assert!(
+    check!(!draft.snapshot.universe.membership_complete);
+    check!(
         draft
             .snapshot
             .gaps
@@ -555,13 +585,18 @@ fn ten_observations_do_not_claim_ten_year_growth_inputs() -> TestResult {
         let fixture = isolated_fixture()?;
         for file in ["income.json", "balance.json", "cash_flow.json"] {
             edit_json(&fixture.path().join("fmp/FULL").join(file), |statements| {
-                statements.as_array_mut().unwrap().truncate(count);
+                statements
+                    .as_array_mut()
+                    .ok_or_else(|| std::io::Error::other("expected statements.as_array_mut()"))?
+                    .truncate(count);
+
+                Ok(())
             })?;
         }
         let draft = draft_from(fixture.path())?;
-        let issuer = issuer_for(&draft, "FULL");
-        assert_eq!(issuer.annuals.len(), count);
-        assert!(
+        let issuer = issuer_for(&draft, "FULL")?;
+        check_eq!(issuer.annuals.len(), count);
+        check!(
             draft
                 .snapshot
                 .gaps
@@ -576,14 +611,23 @@ fn ten_observations_do_not_claim_ten_year_growth_inputs() -> TestResult {
 fn fixture_must_be_explicitly_synthetic_and_cannot_escape_its_directory() -> TestResult {
     let fixture = isolated_fixture()?;
     edit_json(&fixture.path().join("manifest.json"), |manifest| {
-        manifest["synthetic"] = Value::Bool(false)
+        *manifest
+            .pointer_mut("/synthetic")
+            .ok_or("missing /synthetic")? = Value::Bool(false);
+        Ok(())
     })?;
-    assert!(draft_from(fixture.path()).is_err());
+    check!(draft_from(fixture.path()).is_err());
     edit_json(&fixture.path().join("manifest.json"), |manifest| {
-        manifest["synthetic"] = Value::Bool(true);
-        manifest["payloads"][0]["path"] = Value::String("../outside.json".into());
+        *manifest
+            .pointer_mut("/synthetic")
+            .ok_or("missing /synthetic")? = Value::Bool(true);
+        *manifest
+            .pointer_mut("/payloads/0/path")
+            .ok_or("missing /payloads/0/path")? = Value::String("../outside.json".into());
+
+        Ok(())
     })?;
-    assert!(draft_from(fixture.path()).is_err());
+    check!(draft_from(fixture.path()).is_err());
     Ok(())
 }
 
@@ -593,7 +637,7 @@ fn oversized_payload_preserves_only_a_bounded_prefix_and_names_the_loss() -> Tes
     let path = fixture.path().join("fmp/FULL/income.json");
     fs::File::create(path)?.set_len(MAX_PAYLOAD_BYTES + 1)?;
     let draft = draft_from(fixture.path())?;
-    assert!(draft.snapshot.gaps.iter().any(|gap| {
+    check!(draft.snapshot.gaps.iter().any(|gap| {
         gap.dataset == Dataset::Income
             && gap.subject.as_deref() == Some("FULL")
             && gap.code == "response_too_large"
@@ -605,12 +649,14 @@ fn oversized_payload_preserves_only_a_bounded_prefix_and_names_the_loss() -> Tes
             payload.reference.dataset == Dataset::Income
                 && payload.reference.subject.as_deref() == Some("FULL")
         })
-        .expect("received bounded prefix must be retained for inspection");
-    assert_eq!(prefix.reference.bytes, MAX_PAYLOAD_BYTES);
-    assert_eq!(u64::try_from(prefix.bytes.len())?, MAX_PAYLOAD_BYTES);
-    assert!(prefix.bytes.iter().all(|byte| *byte == 0));
-    assert_eq!(prefix.reference.hash, sha256(&prefix.bytes));
-    assert!(
+        .ok_or_else(|| {
+            std::io::Error::other("received bounded prefix must be retained for inspection")
+        })?;
+    check_eq!(prefix.reference.bytes, MAX_PAYLOAD_BYTES);
+    check_eq!(u64::try_from(prefix.bytes.len())?, MAX_PAYLOAD_BYTES);
+    check!(prefix.bytes.iter().all(|byte| *byte == 0));
+    check_eq!(prefix.reference.hash, sha256(&prefix.bytes));
+    check!(
         draft
             .payloads
             .iter()
@@ -623,7 +669,13 @@ fn oversized_payload_preserves_only_a_bounded_prefix_and_names_the_loss() -> Tes
 fn unadjusted_price_uses_endpoint_specific_adj_close_and_its_provenance() -> TestResult {
     let fixture = isolated_fixture()?;
     edit_json(&fixture.path().join("fmp/FULL/prices.json"), |prices| {
-        prices[0]["close"] = Value::from(999);
+        prices
+            .get_mut(0)
+            .and_then(Value::as_object_mut)
+            .ok_or("missing price row")?
+            .insert("close".into(), Value::from(999));
+
+        Ok(())
     })?;
     let draft = draft_from(fixture.path())?;
     let security = draft
@@ -631,13 +683,17 @@ fn unadjusted_price_uses_endpoint_specific_adj_close_and_its_provenance() -> Tes
         .securities
         .iter()
         .find(|security| security.ticker == "FULL")
-        .unwrap();
-    assert_eq!(security.price.amount(), Some(Decimal::new(85125, 3)));
+        .ok_or_else(|| std::io::Error::other("expected draft"))?;
+    check_eq!(security.price.amount(), Some(Decimal::new(85125, 3)));
     match &security.price {
         Observation::Value { provenance, .. } => {
-            assert!(provenance.location.ends_with("/adjClose"))
+            check!(provenance.location.ends_with("/adjClose"))
         }
-        _ => panic!("documented unadjusted field must be retained"),
+        _ => {
+            return Err(
+                std::io::Error::other("documented unadjusted field must be retained").into(),
+            );
+        }
     }
     Ok(())
 }
@@ -647,18 +703,19 @@ fn statement_cik_conflict_withholds_values_and_retains_received_payload() -> Tes
     let fixture = isolated_fixture()?;
     let path = fixture.path().join("fmp/FULL/income.json");
     edit_json(&path, |income| {
-        income[0]["cik"] = Value::String("0000000999".into())
+        *income.pointer_mut("/0/cik").ok_or("missing /0/cik")? = Value::String("0000000999".into());
+        Ok(())
     })?;
     let conflicting = fs::read(path)?;
     let draft = draft_from(fixture.path())?;
-    assert!(draft.snapshot.gaps.iter().any(
+    check!(draft.snapshot.gaps.iter().any(
         |gap| gap.subject.as_deref() == Some("FULL") && gap.code == "issuer_identity_conflict"
     ));
-    assert!(matches!(
-        annual_field(issuer_for(&draft, "FULL"), "revenue"),
+    check!(matches!(
+        annual_field(issuer_for(&draft, "FULL")?, "revenue")?,
         Observation::Missing { .. }
     ));
-    assert!(
+    check!(
         draft
             .payloads
             .iter()
@@ -672,14 +729,19 @@ fn duplicate_annual_dates_cannot_count_as_eleven_growth_endpoints() -> TestResul
     let fixture = isolated_fixture()?;
     for name in ["income.json", "balance.json", "cash_flow.json"] {
         edit_json(&fixture.path().join("fmp/FULL").join(name), |statements| {
-            for row in statements.as_array_mut().unwrap() {
+            for row in statements
+                .as_array_mut()
+                .ok_or_else(|| std::io::Error::other("expected statements.as_array_mut()"))?
+            {
                 row["date"] = Value::String("2025-12-31".into());
             }
+
+            Ok(())
         })?;
     }
     let draft = draft_from(fixture.path())?;
-    assert!(issuer_for(&draft, "FULL").annuals.is_empty());
-    assert!(
+    check!(issuer_for(&draft, "FULL")?.annuals.is_empty());
+    check!(
         draft
             .snapshot
             .gaps
@@ -698,20 +760,25 @@ fn blocked_refresh_returns_received_universe_evidence_without_a_snapshot() -> Te
     fs::write(fixture.path().join("etf/holdings.csv"), b"ticker,name\n")?;
     match draft_from(fixture.path()) {
         Err(Error::RefreshBlocked { evidence, .. }) => {
-            assert!(
+            check!(
                 evidence
                     .payloads
                     .iter()
                     .any(|payload| payload.bytes == malformed)
             );
-            assert!(
+            check!(
                 evidence
                     .gaps
                     .iter()
                     .any(|gap| gap.dataset == Dataset::Constituents && gap.code == "parse_error")
             );
         }
-        other => panic!("expected blocked refresh with preserved evidence, received {other:?}"),
+        other => {
+            return Err(std::io::Error::other(format!(
+                "expected blocked refresh with preserved evidence, received {other:?}"
+            ))
+            .into());
+        }
     }
     Ok(())
 }
@@ -721,17 +788,24 @@ fn daily_endpoints_cannot_claim_a_comparable_annual_history() -> TestResult {
     let fixture = isolated_fixture()?;
     for name in ["income.json", "balance.json", "cash_flow.json"] {
         edit_json(&fixture.path().join("fmp/FULL").join(name), |statements| {
-            for (index, row) in statements.as_array_mut().unwrap().iter_mut().enumerate() {
+            for (index, row) in statements
+                .as_array_mut()
+                .ok_or_else(|| std::io::Error::other("expected statements.as_array_mut()"))?
+                .iter_mut()
+                .enumerate()
+            {
                 row["date"] = Value::String(format!("2025-01-{:02}", 11 - index));
                 // Isolate duration checks from the filing-availability cutoff.
                 row["filingDate"] = Value::String("2025-02-15".into());
                 row["acceptedDate"] = Value::String("2025-02-15 08:00:00".into());
             }
+
+            Ok(())
         })?;
     }
     let draft = draft_from(fixture.path())?;
-    assert_eq!(issuer_for(&draft, "FULL").annuals.len(), 11);
-    assert!(
+    check_eq!(issuer_for(&draft, "FULL")?.annuals.len(), 11);
+    check!(
         draft
             .snapshot
             .gaps
@@ -739,7 +813,7 @@ fn daily_endpoints_cannot_claim_a_comparable_annual_history() -> TestResult {
             .any(|gap| gap.subject.as_deref() == Some("cik:0000000002")
                 && gap.code == "annual_duration_unverified")
     );
-    assert!(
+    check!(
         draft
             .snapshot
             .gaps
@@ -754,9 +828,9 @@ fn daily_endpoints_cannot_claim_a_comparable_annual_history() -> TestResult {
 fn companyfacts_reconciliation_and_filing_invalidation_evidence_are_available_offline() -> TestResult
 {
     let draft = draft_from(&fixture_root())?;
-    let issuer = issuer_for(&draft, "FULL");
-    assert_eq!(issuer.filing_history_complete, Some(true));
-    assert!(
+    let issuer = issuer_for(&draft, "FULL")?;
+    check_eq!(issuer.filing_history_complete, Some(true));
+    check!(
         issuer
             .filings
             .iter()
@@ -771,23 +845,23 @@ fn companyfacts_reconciliation_and_filing_invalidation_evidence_are_available_of
         })
         .ok_or("SEC companyfacts payload missing")?;
     let report = reconcile_companyfacts(issuer, &facts.bytes, "2026-12-02", Decimal::new(1, 2))?;
-    assert_eq!(report.fiscal_year, Some(2025));
-    assert_eq!(report.period_end.as_deref(), Some("2025-12-31"));
-    assert!(report.findings.len() == 6);
-    assert!(
+    check_eq!(report.fiscal_year, Some(2025));
+    check_eq!(report.period_end.as_deref(), Some("2025-12-31"));
+    check!(report.findings.len() == 6);
+    check!(
         report
             .findings
             .iter()
             .all(|finding| matches!(finding.status, ReconciliationStatus::Checked { .. }))
     );
-    assert!(
+    check!(
         issuer
             .filings
             .iter()
             .any(|filing| filing.form == "10-K" && filing.filing_date == "2026-02-15")
     );
-    assert!(issuer.filings.iter().any(|filing| filing.form == "DEF 14A"));
-    assert!(
+    check!(issuer.filings.iter().any(|filing| filing.form == "DEF 14A"));
+    check!(
         draft
             .payloads
             .iter()
@@ -795,7 +869,7 @@ fn companyfacts_reconciliation_and_filing_invalidation_evidence_are_available_of
                 && payload.reference.subject.as_deref() == Some(issuer.id.as_str())
                 && payload.bytes.len() > 100)
     );
-    assert!(
+    check!(
         draft
             .payloads
             .iter()
@@ -816,7 +890,7 @@ fn amendments_and_non_reliance_entries_are_retained_as_invalidation_evidence() -
                 .get_mut("filings")
                 .and_then(|filings| filings.get_mut("recent"))
                 .and_then(Value::as_object_mut)
-                .expect("recent filings object");
+                .ok_or_else(|| std::io::Error::other("recent filings object"))?;
             for (column, item) in [
                 ("accessionNumber", "0000000002-26-000003"),
                 ("filingDate", "2026-03-01"),
@@ -828,7 +902,7 @@ fn amendments_and_non_reliance_entries_are_retained_as_invalidation_evidence() -
                 recent
                     .get_mut(column)
                     .and_then(Value::as_array_mut)
-                    .expect("SEC recent column")
+                    .ok_or_else(|| std::io::Error::other("SEC recent column"))?
                     .push(Value::String(item.into()));
             }
             for (column, item) in [
@@ -842,17 +916,19 @@ fn amendments_and_non_reliance_entries_are_retained_as_invalidation_evidence() -
                 recent
                     .get_mut(column)
                     .and_then(Value::as_array_mut)
-                    .expect("SEC recent column")
+                    .ok_or_else(|| std::io::Error::other("SEC recent column"))?
                     .push(Value::String(item.into()));
             }
+
+            Ok(())
         },
     )?;
     let draft = draft_from(fixture.path())?;
-    let issuer = issuer_for(&draft, "FULL");
-    assert!(issuer.filings.iter().any(|filing| filing.amended_annual
+    let issuer = issuer_for(&draft, "FULL")?;
+    check!(issuer.filings.iter().any(|filing| filing.amended_annual
         && filing.form == "10-K/A"
         && filing.accession.ends_with("000003")));
-    assert!(
+    check!(
         issuer
             .filings
             .iter()
@@ -864,7 +940,7 @@ fn amendments_and_non_reliance_entries_are_retained_as_invalidation_evidence() -
 #[test]
 fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     let draft = draft_from(&fixture_root())?;
-    let issuer = issuer_for(&draft, "FULL");
+    let issuer = issuer_for(&draft, "FULL")?;
     let facts = draft
         .payloads
         .iter()
@@ -887,7 +963,7 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(matches!(
+    check!(matches!(
         report
             .findings
             .iter()
@@ -902,16 +978,21 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     let concept = "RevenueFromContractWithCustomerExcludingAssessedTax";
     let mut duplicate: Value = serde_json::from_slice(&facts.bytes)?;
     {
-        let rows = duplicate["facts"]["us-gaap"][concept]["units"]["USD"]
+        let rows = duplicate
+            .pointer_mut(&format!("/facts/us-gaap/{concept}/units/USD"))
+            .ok_or("missing revenue units")?
             .as_array_mut()
             .ok_or("revenue fact rows absent")?;
-        let mut conflicting_row = rows[0].clone();
-        conflicting_row["val"] = Value::Number(serde_json::Number::from(149000000));
+        let mut conflicting_row = rows.first().ok_or("missing revenue row")?.clone();
+        *conflicting_row.pointer_mut("/val").ok_or("missing /val")? =
+            Value::Number(serde_json::Number::from(149000000));
         rows.push(conflicting_row);
     }
     for reverse in [false, true] {
         if reverse {
-            duplicate["facts"]["us-gaap"][concept]["units"]["USD"]
+            duplicate
+                .pointer_mut(&format!("/facts/us-gaap/{concept}/units/USD"))
+                .ok_or("missing revenue units")?
                 .as_array_mut()
                 .ok_or("revenue fact rows absent")?
                 .reverse();
@@ -922,7 +1003,7 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
             "2026-12-02",
             Decimal::new(1, 2),
         )?;
-        assert!(matches!(
+        check!(matches!(
             report
                 .findings
                 .iter()
@@ -933,10 +1014,12 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     }
 
     let mut malformed: Value = serde_json::from_slice(&facts.bytes)?;
-    let rows = malformed["facts"]["us-gaap"][concept]["units"]["USD"]
+    let rows = malformed
+        .pointer_mut(&format!("/facts/us-gaap/{concept}/units/USD"))
+        .ok_or("missing revenue units")?
         .as_array_mut()
         .ok_or("revenue fact rows absent")?;
-    let mut missing_value = rows[0].clone();
+    let mut missing_value = rows.first().ok_or("missing revenue row")?.clone();
     missing_value
         .as_object_mut()
         .ok_or("revenue fact row is not an object")?
@@ -948,7 +1031,7 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(matches!(
+    check!(matches!(
         report
             .findings
             .iter()
@@ -959,15 +1042,18 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     ));
 
     let mut mismatch: Value = serde_json::from_slice(&facts.bytes)?;
-    mismatch["facts"]["us-gaap"]["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]
-        ["USD"][0]["val"] = serde_json::Number::from(160000000).into();
+    *mismatch
+        .pointer_mut(&format!("/facts/us-gaap/{concept}/units/USD"))
+        .ok_or("missing revenue units")?
+        .pointer_mut("/0/val")
+        .ok_or("revenue val")? = serde_json::Number::from(160000000).into();
     let report = reconcile_companyfacts(
         issuer,
         &serde_json::to_vec(&mismatch)?,
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(matches!(
+    check!(matches!(
         report
             .findings
             .iter()
@@ -977,15 +1063,17 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     ));
 
     let mut old: Value = serde_json::from_slice(&facts.bytes)?;
-    old["facts"]["us-gaap"]["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]["USD"]
-        [0]["filed"] = Value::String("2027-01-01".into());
+    *old.pointer_mut(&format!("/facts/us-gaap/{concept}/units/USD"))
+        .ok_or("missing revenue units")?
+        .pointer_mut("/0/filed")
+        .ok_or("revenue filed")? = Value::String("2027-01-01".into());
     let report = reconcile_companyfacts(
         issuer,
         &serde_json::to_vec(&old)?,
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(matches!(
+    check!(matches!(
         report
             .findings
             .iter()
@@ -995,15 +1083,18 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     ));
 
     let mut wrong_period: Value = serde_json::from_slice(&facts.bytes)?;
-    wrong_period["facts"]["us-gaap"]["RevenueFromContractWithCustomerExcludingAssessedTax"]["units"]
-        ["USD"][0]["start"] = Value::String("2025-12-30".into());
+    *wrong_period
+        .pointer_mut(&format!("/facts/us-gaap/{concept}/units/USD"))
+        .ok_or("missing revenue units")?
+        .pointer_mut("/0/start")
+        .ok_or("revenue start")? = Value::String("2025-12-30".into());
     let report = reconcile_companyfacts(
         issuer,
         &serde_json::to_vec(&wrong_period)?,
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(matches!(
+    check!(matches!(
         report
             .findings
             .iter()
@@ -1013,14 +1104,15 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
     ));
 
     let mut wrong_cik: Value = serde_json::from_slice(&facts.bytes)?;
-    wrong_cik["cik"] = Value::Number(serde_json::Number::from(99));
+    *wrong_cik.pointer_mut("/cik").ok_or("missing /cik")? =
+        Value::Number(serde_json::Number::from(99));
     let report = reconcile_companyfacts(
         issuer,
         &serde_json::to_vec(&wrong_cik)?,
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(
+    check!(
         report
             .findings
             .iter()
@@ -1041,7 +1133,7 @@ fn reconciliation_rejects_ambiguous_old_and_wrong_period_facts() -> TestResult {
         "2026-12-02",
         Decimal::new(1, 2),
     )?;
-    assert!(
+    check!(
         matches!(report.findings.iter().find(|finding| finding.field == "revenue").map(|finding| &finding.status), Some(ReconciliationStatus::Missing { reason }) if reason.contains("currency is not USD"))
     );
     Ok(())
@@ -1085,8 +1177,8 @@ fn staged_refresh_keeps_payload_bytes_out_of_the_returned_draft() -> TestResult 
         detail: "policy captured for staged source test".into(),
     });
     let refs = stage.payload_refs()?;
-    assert_eq!(snapshot.payloads.len(), refs.len());
-    assert!(
+    check_eq!(snapshot.payloads.len(), refs.len());
+    check!(
         snapshot
             .payloads
             .iter()
@@ -1094,7 +1186,7 @@ fn staged_refresh_keeps_payload_bytes_out_of_the_returned_draft() -> TestResult 
     );
     let snapshot_id = store.publish_staged(snapshot, &stage)?;
     let stored = store.verify(&snapshot_id)?;
-    assert!(!stored.payloads.is_empty());
+    check!(!stored.payloads.is_empty());
     Ok(())
 }
 
@@ -1117,8 +1209,8 @@ fn owner_share_basis_input_qualifies_equivalent_and_divergent_class_claims() -> 
         &sha256(&bytes),
         Some(&input),
     )?;
-    let dual = issuer_for(&draft, "SYN.A");
-    assert!(
+    let dual = issuer_for(&draft, "SYN.A")?;
+    check!(
         !draft
             .snapshot
             .gaps
@@ -1126,7 +1218,7 @@ fn owner_share_basis_input_qualifies_equivalent_and_divergent_class_claims() -> 
             .any(|gap| gap.subject.as_deref() == Some(dual.id.as_str())
                 && gap.code == "share_class_allocation_unverified")
     );
-    assert!(
+    check!(
         draft
             .snapshot
             .securities
@@ -1143,13 +1235,13 @@ fn owner_share_basis_input_qualifies_equivalent_and_divergent_class_claims() -> 
         .iter()
         .find(|security| security.ticker == "FULL")
         .ok_or("FULL security absent")?;
-    assert_eq!(
+    check_eq!(
         full.share_basis_override
             .as_ref()
             .map(|basis| basis.share_count_basis.clone()),
         Some(screener::model::ShareCountBasis::LatestFiscalPeriodEnd)
     );
-    assert!(
+    check!(
         draft
             .payloads
             .iter()
@@ -1180,7 +1272,7 @@ fn owner_share_basis_input_qualifies_equivalent_and_divergent_class_claims() -> 
         &sha256(&bytes),
         Some(&input),
     )?;
-    assert_eq!(
+    check_eq!(
         divergent
             .snapshot
             .securities
@@ -1190,7 +1282,7 @@ fn owner_share_basis_input_qualifies_equivalent_and_divergent_class_claims() -> 
             .map(|basis| basis.class_claim_multiplier),
         Some(Decimal::ONE)
     );
-    assert_eq!(
+    check_eq!(
         divergent
             .snapshot
             .securities
@@ -1220,17 +1312,19 @@ fn statements_require_availability_and_retain_optional_cash_flow_inputs() -> Tes
             {
                 row.insert(key.into(), Value::String(date.into()));
             }
+
+            Ok(())
         })?;
     }
     let draft = draft_from(fixture.path())?;
-    assert!(
-        issuer_for(&draft, "FULL")
+    check!(
+        issuer_for(&draft, "FULL")?
             .annuals
             .iter()
             .all(|y| y.fiscal_year != 2025)
     );
     for code in ["future_filing_excluded", "unknown_filing_date"] {
-        assert!(draft.snapshot.gaps.iter().any(|g| g.code == code));
+        check!(draft.snapshot.gaps.iter().any(|g| g.code == code));
     }
     let fixture = isolated_fixture()?;
     for (file, key, n) in [
@@ -1245,16 +1339,18 @@ fn statements_require_availability_and_retain_optional_cash_flow_inputs() -> Tes
             {
                 row.insert(key.into(), Value::from(n));
             }
+
+            Ok(())
         })?;
     }
     let draft = draft_from(fixture.path())?;
-    let issuer = issuer_for(&draft, "FULL");
-    assert_eq!(
-        annual_field(issuer, "totalAssets").amount(),
+    let issuer = issuer_for(&draft, "FULL")?;
+    check_eq!(
+        annual_field(issuer, "totalAssets")?.amount(),
         Some(Decimal::from(124))
     );
-    assert_eq!(
-        annual_field(issuer, "operatingCashFlow").amount(),
+    check_eq!(
+        annual_field(issuer, "operatingCashFlow")?.amount(),
         Some(Decimal::ZERO)
     );
     Ok(())

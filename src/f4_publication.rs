@@ -421,21 +421,21 @@ mod tests {
         ];
         publication.publish(&bundle)?;
         let prior_generation = fs::canonicalize(&destination)?;
-        assert_eq!(
+        check_eq!(
             fs::read(publication.legacy.join(ANSWERS_FILE))?,
             b"previous review"
         );
-        assert!(publication.publish(&bundle[..1]).is_err());
-        assert_eq!(fs::canonicalize(&destination)?, prior_generation);
-        assert_eq!(fs::read(destination.join(REPORT_FILE))?, b"first report");
+        check!(publication.publish(&bundle[..1]).is_err());
+        check_eq!(fs::canonicalize(&destination)?, prior_generation);
+        check_eq!(fs::read(destination.join(REPORT_FILE))?, b"first report");
         let updated: [(&str, &[u8]); 3] = [
             (F4_FILE, b"new facts"),
             (REVIEW_FILE, b"new questions"),
             (REPORT_FILE, b"new report"),
         ];
         publication.publish(&updated)?;
-        assert_eq!(fs::read(destination.join(REPORT_FILE))?, b"new report");
-        assert_eq!(
+        check_eq!(fs::read(destination.join(REPORT_FILE))?, b"new report");
+        check_eq!(
             fs::read(prior_generation.join(REPORT_FILE))?,
             b"first report"
         );
@@ -454,11 +454,11 @@ mod tests {
         fs::write(interrupted.join(F4_FILE), b"unpublished work")?;
         drop(publication);
         let recovered = Publication::lock(&destination)?;
-        assert_eq!(
+        check_eq!(
             fs::read(recovered.visible().join(REPORT_FILE))?,
             b"original"
         );
-        assert!(!recovered.visible().join(F4_FILE).exists());
+        check!(!recovered.visible().join(F4_FILE).exists());
         Ok(())
     }
 
@@ -476,7 +476,7 @@ mod tests {
             (REVIEW_FILE, b"questions"),
             (REPORT_FILE, b"report"),
         ];
-        assert!(matches!(
+        check!(matches!(
             publication.publish(&bundle),
             Err(Error::Integrity(_))
         ));
@@ -488,14 +488,14 @@ mod tests {
                     .is_some_and(|n| n.starts_with("gen-"))
             })
             .count();
-        assert_eq!(remaining_gens, 0);
+        check_eq!(remaining_gens, 0);
         // Simulate an orphaned incomplete gen-* left by a crashed process.
         fs::remove_dir(&publication.legacy)?;
         let orphan = publication.create_generation()?;
         fs::write(orphan.join(F4_FILE), b"partial")?;
         drop(publication);
         let _reopened = Publication::lock(&destination)?;
-        assert!(!orphan.exists());
+        check!(!orphan.exists());
         Ok(())
     }
 
@@ -515,13 +515,13 @@ mod tests {
         fs::remove_dir_all(&generation)?;
         let recovered = Publication::lock(&destination)?;
         recovered.publish(&bundle)?;
-        assert_eq!(fs::read(destination.join(REPORT_FILE))?, b"first report");
+        check_eq!(fs::read(destination.join(REPORT_FILE))?, b"first report");
         drop(recovered);
 
         let outside = root.path().join("outside");
         let external_dest = root.path().join("external");
         directory_link(&outside, &external_dest)?;
-        assert!(Publication::lock(&external_dest).is_err());
+        check!(Publication::lock(&external_dest).is_err());
         Ok(())
     }
 }

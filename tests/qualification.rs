@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::path::Path;
 
 use screener::{
@@ -61,41 +66,41 @@ fn synthetic_qualification_measures_extraction_without_claiming_live_acceptance(
     let registry = QuestionRegistry::load(&root.join("questions.toml"))?;
     let report = qualify(&store, &snapshot, &registry, None)?;
 
-    assert_eq!(report.snapshot_id, snapshot_id);
-    assert!(report.extraction_attempts > 0);
-    assert_eq!(
+    check_eq!(report.snapshot_id, snapshot_id);
+    check!(report.extraction_attempts > 0);
+    check_eq!(
         report.extraction_attempts,
         report.extraction_passed + report.extraction_failed
     );
-    assert!(report.extraction_passed > 0);
-    assert!(!report.live_filing_qualification_passed);
-    assert!(!report.reference_roles_complete);
-    assert_eq!(report.universe_members, snapshot.securities.len());
-    assert_eq!(report.members_attempted, snapshot.securities.len());
-    assert_eq!(
+    check!(report.extraction_passed > 0);
+    check!(!report.live_filing_qualification_passed);
+    check!(!report.reference_roles_complete);
+    check_eq!(report.universe_members, snapshot.securities.len());
+    check_eq!(report.members_attempted, snapshot.securities.len());
+    check_eq!(
         report.reference_tolerance,
         policy.data.reconciliation_tolerance
     );
-    assert!(!report.outcomes.is_empty());
-    assert!(
+    check!(!report.outcomes.is_empty());
+    check!(
         report
             .outcomes
             .iter()
             .all(|outcome| !outcome.ticker.is_empty())
     );
-    assert!(
+    check!(
         report
             .limitations
             .iter()
             .any(|item| item.contains("synthetic"))
     );
-    assert!(report.registry_authoritative);
+    check!(report.registry_authoritative);
 
     let mut custom_registry = registry.clone();
     custom_registry.version.push_str("-custom");
     let custom_report = qualify(&store, &snapshot, &custom_registry, None)?;
-    assert!(!custom_report.registry_authoritative);
-    assert!(!custom_report.live_filing_qualification_passed);
+    check!(!custom_report.registry_authoritative);
+    check!(!custom_report.live_filing_qualification_passed);
 
     let annual = snapshot
         .payloads
@@ -115,7 +120,7 @@ fn synthetic_qualification_measures_extraction_without_claiming_live_acceptance(
         .ok_or("annual source attempt missing")?;
     receipt.state = AttemptState::Failed;
     let failed_receipt_report = qualify(&store, &snapshot, &registry, None)?;
-    assert!(failed_receipt_report.outcomes.iter().any(|outcome| {
+    check!(failed_receipt_report.outcomes.iter().any(|outcome| {
         outcome.issuer_id == subject
             && outcome
                 .required_sources
@@ -180,24 +185,23 @@ fn reference_set_rejects_duplicate_issuers_and_duplicate_fields() -> TestResult 
         version: 1,
         entries,
     };
-    assert!(validate_reference_set(&set).is_ok());
+    check!(validate_reference_set(&set).is_ok());
 
     let mut duplicate_fields = set.clone();
-    if let Some(second) = duplicate_fields.entries.get_mut(1) {
-        if let Some(first_field) = second.checks.first().map(|check| check.field.clone()) {
-            if let Some(next) = second.checks.get_mut(1) {
-                next.field = first_field;
-            }
-        }
+    if let Some(second) = duplicate_fields.entries.get_mut(1)
+        && let Some(first_field) = second.checks.first().map(|check| check.field.clone())
+        && let Some(next) = second.checks.get_mut(1)
+    {
+        next.field = first_field;
     }
-    assert!(validate_reference_set(&duplicate_fields).is_err());
+    check!(validate_reference_set(&duplicate_fields).is_err());
 
-    if let Some(first) = set.entries.first().map(|entry| entry.issuer_id.clone()) {
-        if let Some(second) = set.entries.get_mut(1) {
-            second.issuer_id = first;
-        }
+    if let Some(first) = set.entries.first().map(|entry| entry.issuer_id.clone())
+        && let Some(second) = set.entries.get_mut(1)
+    {
+        second.issuer_id = first;
     }
-    assert!(validate_reference_set(&set).is_err());
+    check!(validate_reference_set(&set).is_err());
     Ok(())
 }
 
@@ -261,12 +265,12 @@ fn reference_reconciliation_uses_only_attested_sec_accession() -> TestResult {
         .iter()
         .find(|finding| finding.field == "revenue")
         .ok_or("revenue finding missing")?;
-    assert!(matches!(
+    check!(matches!(
         matched_revenue.status,
         ReconciliationStatus::Checked { filing, .. }
             if filing == rust_decimal::Decimal::from(150)
     ));
-    assert!(matches!(
+    check!(matches!(
         other_revenue.status,
         ReconciliationStatus::Missing { .. }
     ));

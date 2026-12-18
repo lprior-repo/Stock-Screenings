@@ -609,8 +609,8 @@ mod tests {
         let (issuer, security, snapshot) = input("Banks - Regional", history(&fields));
         let latest = issuer.annuals.last();
         let (value, sector) = calculate(&issuer, latest, &security, &snapshot, &policy()?)?;
-        assert!(sector);
-        assert_eq!(value, NumericValue::Amount(Decimal::from(10)));
+        check!(sector);
+        check_eq!(value, NumericValue::Amount(Decimal::from(10)));
         Ok(())
     }
 
@@ -631,8 +631,8 @@ mod tests {
             &snapshot,
             &policy()?,
         )?;
-        assert!(sector);
-        assert_eq!(value, NumericValue::Amount(Decimal::from(10)));
+        check!(sector);
+        check_eq!(value, NumericValue::Amount(Decimal::from(10)));
         Ok(())
     }
 
@@ -652,8 +652,8 @@ mod tests {
             &snapshot,
             &policy()?,
         )?;
-        assert!(sector);
-        assert_eq!(value, NumericValue::Amount(Decimal::new(85, 1)));
+        check!(sector);
+        check_eq!(value, NumericValue::Amount(Decimal::new(85, 1)));
         Ok(())
     }
 
@@ -697,8 +697,8 @@ mod tests {
             &snapshot,
             &policy,
         )?;
-        assert_eq!(legacy_value, NumericValue::Amount(Decimal::new(85, 1)));
-        assert!(
+        check_eq!(legacy_value, NumericValue::Amount(Decimal::new(85, 1)));
+        check!(
             current_value
                 .amount()
                 .is_some_and(|value| value > Decimal::new(85, 1))
@@ -719,8 +719,8 @@ mod tests {
             &snapshot,
             &policy()?,
         )?;
-        assert!(sector);
-        assert!(matches!(value, NumericValue::Missing(_)));
+        check!(sector);
+        check!(matches!(value, NumericValue::Missing(_)));
         Ok(())
     }
 
@@ -734,8 +734,8 @@ mod tests {
             &snapshot,
             &policy()?,
         )?;
-        assert!(sector);
-        assert_eq!(
+        check!(sector);
+        check_eq!(
             value,
             NumericValue::Missing("industry requires an explicit sector valuation group".into())
         );

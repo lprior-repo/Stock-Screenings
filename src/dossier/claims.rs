@@ -521,7 +521,8 @@ mod tests {
     }
 
     #[test]
-    fn newest_balance_sheet_wins_and_debt_is_summed() {
+    fn newest_balance_sheet_wins_and_debt_is_summed()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut older = capital();
         older.balance_date = Some("2024-12-31".into());
         older.cash = amount(9, "us-gaap:Cash");
@@ -532,23 +533,27 @@ mod tests {
             ]),
             "2025-09-15",
         );
-        assert_eq!(proposal.status, ClaimsStatus::Complete);
-        let value = proposal.candidate.expect("ready proposal has a value");
-        assert_eq!(value.period_end, "2025-06-30");
-        assert_eq!(value.filed_at, "2025-08-01");
-        assert_eq!(value.debt, Decimal::from(500));
-        assert_eq!(value.cash_equivalents, Decimal::from(1_000));
-        assert!(
+        check_eq!(proposal.status, ClaimsStatus::Complete);
+        let value = proposal
+            .candidate
+            .ok_or_else(|| std::io::Error::other("ready proposal has a value"))?;
+        check_eq!(value.period_end, "2025-06-30");
+        check_eq!(value.filed_at, "2025-08-01");
+        check_eq!(value.debt, Decimal::from(500));
+        check_eq!(value.cash_equivalents, Decimal::from(1_000));
+        check!(
             proposal
                 .notes
                 .iter()
                 .any(|note| note.contains("read as zero"))
         );
-        assert!(
+        check!(
             proposal
                 .evidence
                 .is_some_and(|text| text.contains("acc-2025-08-01"))
         );
+
+        Ok(())
     }
 
     #[test]
@@ -581,7 +586,8 @@ mod tests {
     }
 
     #[test]
-    fn positive_finance_leases_flag_the_debt_overlap_question() {
+    fn positive_finance_leases_flag_the_debt_overlap_question()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut findings = capital();
         findings.finance_lease_current = amount(27, "us-gaap:FinanceLeaseLiabilityCurrent");
         findings.finance_lease_noncurrent = amount(90, "us-gaap:FinanceLeaseLiabilityNoncurrent");
@@ -589,14 +595,18 @@ mod tests {
             &dossier(vec![filing("10-K", "2025-08-01", findings)]),
             "2025-09-15",
         );
-        let value = proposal.candidate.expect("ready");
-        assert_eq!(value.finance_leases_outside_debt, Decimal::from(117));
-        assert!(
+        let value = proposal
+            .candidate
+            .ok_or_else(|| std::io::Error::other("ready"))?;
+        check_eq!(value.finance_leases_outside_debt, Decimal::from(117));
+        check!(
             proposal
                 .notes
                 .iter()
                 .any(|note| note.contains("excludes finance-lease"))
         );
+
+        Ok(())
     }
 
     #[test]
@@ -628,7 +638,8 @@ mod tests {
     }
 
     #[test]
-    fn candidate_report_is_not_loadable_as_f4_context() {
+    fn candidate_report_is_not_loadable_as_f4_context()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let proposals = vec![propose_claims(
             &dossier(vec![filing("10-K", "2025-08-01", capital())]),
             "2025-09-15",
@@ -638,15 +649,17 @@ mod tests {
             as_of: "2025-09-15",
             candidates: &proposals,
         };
-        let json = serde_json::to_value(&report).expect("serializes");
-        assert!(serde_json::from_value::<crate::filter4::F4Context>(json).is_err());
-        let only_candidates = serde_json::to_value(&proposals).expect("serializes");
-        assert!(
+        let json = serde_json::to_value(&report)?;
+        check!(serde_json::from_value::<crate::filter4::F4Context>(json).is_err());
+        let only_candidates = serde_json::to_value(&proposals)?;
+        check!(
             serde_json::from_value::<crate::filter4::Verified<CurrentClaims>>(
                 only_candidates.get(0).cloned().unwrap_or_default()
             )
             .is_err()
         );
+
+        Ok(())
     }
 
     fn without_plain_cash() -> CapitalFindings {
@@ -814,7 +827,8 @@ mod tests {
     }
 
     #[test]
-    fn disposal_group_cash_total_never_derives_cash_and_every_proposal_names_its_filing() {
+    fn disposal_group_cash_total_never_derives_cash_and_every_proposal_names_its_filing()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let mut findings = capital();
         findings.cash = None;
         findings.cash_with_restricted_incl_disposal = amount(
@@ -826,18 +840,22 @@ mod tests {
             &dossier(vec![filing("10-Q", "2025-08-01", findings)]),
             "2025-09-15",
         );
-        assert_eq!(proposal.status, ClaimsStatus::NeedsReview);
-        let source = proposal.source.expect("source");
-        assert_eq!(
+        check_eq!(proposal.status, ClaimsStatus::NeedsReview);
+        let source = proposal
+            .source
+            .ok_or_else(|| std::io::Error::other("source"))?;
+        check_eq!(
             (source.form.as_str(), source.accession.as_str()),
             ("10-Q", "acc-2025-08-01")
         );
-        assert!(
+        check!(
             proposal
                 .unreviewed_alternatives
                 .iter()
                 .any(|line| line.contains("IncludingDisposalGroup") && line.contains("context c1"))
         );
+
+        Ok(())
     }
 
     #[test]

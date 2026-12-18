@@ -908,16 +908,16 @@ mod tests {
         };
         let mut doc = parse_ixbrl(text.as_bytes())?;
         let read = |doc: &IxbrlDocument| inline(doc, "123", "2025-12-31", "revenue", &fact);
-        assert_eq!(read(&doc), Some((Decimal::from(13000), "fy".into())));
-        assert_eq!(inline(&doc, "124", "2025-12-31", "revenue", &fact), None);
+        check_eq!(read(&doc), Some((Decimal::from(13000), "fy".into())));
+        check_eq!(inline(&doc, "124", "2025-12-31", "revenue", &fact), None);
         for invalid in [
             text.replace("2025-01-01","2025-04-01"),
             text.replace("iso4217:USD","iso4217:EUR"),
             text.replace("<xbrli:period>","<xbrldi:typedMember/><xbrli:period>"),
             text.replace("</html>",r#"<ix:nonFraction name="us-gaap:Revenues" contextRef="fy" unitRef="usd">12</ix:nonFraction></html>"#),
-        ] {assert_eq!(read(&parse_ixbrl(invalid.as_bytes())?),None);}
+        ] {check_eq!(read(&parse_ixbrl(invalid.as_bytes())?),None);}
         doc.truncated = true;
-        assert_eq!(read(&doc), None);
+        check_eq!(read(&doc), None);
         Ok(())
     }
 }

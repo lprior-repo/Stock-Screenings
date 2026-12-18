@@ -575,7 +575,7 @@ mod tests {
     #[test]
     fn monthly_fetch_follows_more_than_twelve_pages() -> Result<()> {
         let fixture = tempfile::tempdir()?;
-        let payloads = (1..=13)
+        let payloads = (1_i32..=13)
             .map(|page| {
                 let path = format!("page-{page}.json");
                 let month = if page == 13 {
@@ -599,7 +599,13 @@ mod tests {
                     "endpoint": "v2/stocks/bars"
                 });
                 if page > 1 {
-                    entry["page_token"] = json!((page - 1).to_string());
+                    entry
+                        .as_object_mut()
+                        .ok_or_else(|| std::io::Error::other("page entry"))?
+                        .insert(
+                            "page_token".into(),
+                            json!(page.saturating_sub(1).to_string()),
+                        );
                 }
                 Ok::<_, Error>(entry)
             })
@@ -625,12 +631,12 @@ mod tests {
             &mut target,
         )?;
 
-        assert!(outcome == PageOutcome::Complete);
-        assert_eq!(collector.references.len(), 13);
+        check!(outcome == PageOutcome::Complete);
+        check_eq!(collector.references.len(), 13);
         let series = target
             .get("ABC")
             .ok_or_else(|| Error::Integrity("missing ABC history".into()))?;
-        assert_eq!(series.months.get("2026-01"), Some(&Decimal::from(13)));
+        check_eq!(series.months.get("2026-01"), Some(&Decimal::from(13)));
         Ok(())
     }
 
@@ -654,9 +660,9 @@ mod tests {
         let work = target
             .get("ABC")
             .ok_or_else(|| Error::Integrity("missing".into()))?;
-        assert_eq!(work.months.len(), 1);
-        assert_eq!(work.months.get("2025-11"), Some(&Decimal::new(105, 1)));
-        assert_eq!(work.months.get("2025-12"), None);
+        check_eq!(work.months.len(), 1);
+        check_eq!(work.months.get("2025-11"), Some(&Decimal::new(105, 1)));
+        check_eq!(work.months.get("2025-12"), None);
         Ok(())
     }
 
@@ -684,12 +690,12 @@ mod tests {
             .get("ABC")
             .ok_or_else(|| Error::Integrity("missing daily endpoint results".into()))?
             .dates;
-        assert_eq!(anchors.len(), 1);
+        check_eq!(anchors.len(), 1);
         let anchor = anchors
             .get("2026-12-07")
             .ok_or_else(|| Error::Integrity("missing requested daily observation".into()))?;
-        assert_eq!(anchor.split_adjusted_close, Decimal::new(2578, 2));
-        assert_eq!(anchor.payload_hash, "source-hash");
+        check_eq!(anchor.split_adjusted_close, Decimal::new(2578, 2));
+        check_eq!(anchor.payload_hash, "source-hash");
         Ok(())
     }
 

@@ -1396,22 +1396,22 @@ mod tests {
             "2026-12-07",
             "2026-12-07",
         )?;
-        assert!(
+        check!(
             td.query
                 .iter()
                 .any(|(key, value)| *key == "adjust" && value == "none")
         );
-        assert!(
+        check!(
             td.query
                 .iter()
                 .any(|(key, value)| *key == "start_date" && value == "2026-12-07")
         );
-        assert!(
+        check!(
             td.query
                 .iter()
                 .any(|(key, value)| *key == "end_date" && value == "2026-12-08")
         );
-        assert!(
+        check!(
             !td.query
                 .iter()
                 .any(|(key, _)| matches!(*key, "outputsize" | "order"))
@@ -1423,7 +1423,7 @@ mod tests {
             "2020-08-31",
             "2020-08-31",
         )?;
-        assert!(
+        check!(
             td_month_boundary
                 .query
                 .iter()
@@ -1436,7 +1436,7 @@ mod tests {
             "2026-12-31",
             "2026-12-31",
         )?;
-        assert!(
+        check!(
             td_year_boundary
                 .query
                 .iter()
@@ -1449,13 +1449,13 @@ mod tests {
             "2014-08-28",
             "2026-12-07",
         )?;
-        assert!(
+        check!(
             td_splits
                 .query
                 .iter()
                 .any(|(key, value)| *key == "start_date" && value == "2014-08-28")
         );
-        assert!(
+        check!(
             td_splits
                 .query
                 .iter()
@@ -1468,8 +1468,8 @@ mod tests {
             "2026-12-07",
             "2026-12-07",
         )?;
-        assert_eq!(eodhd.endpoint, "eod/AAPL.US");
-        assert!(
+        check_eq!(eodhd.endpoint, "eod/AAPL.US");
+        check!(
             eodhd
                 .query
                 .iter()
@@ -1482,7 +1482,7 @@ mod tests {
             "2026-12-07",
             "2026-12-07",
         )?;
-        assert!(
+        check!(
             fmp.query
                 .iter()
                 .any(|(key, value)| *key == "from" && value == "2026-12-07")
@@ -1512,8 +1512,8 @@ mod tests {
 
     #[test]
     fn ticker_shape_is_bounded_and_normalized() -> Result<(), Box<dyn std::error::Error>> {
-        assert_eq!(validate_market_symbol(" aapl ")?, "AAPL");
-        assert!(validate_market_symbol("AAPL?api_token=secret").is_err());
+        check_eq!(validate_market_symbol(" aapl ")?, "AAPL");
+        check!(validate_market_symbol("AAPL?api_token=secret").is_err());
         Ok(())
     }
 
@@ -1560,9 +1560,9 @@ mod tests {
         else {
             return Err(crate::error::Error::Invalid("FMP fixture was not observed".into()).into());
         };
-        assert_eq!(currency, None);
-        assert!(!raw_usd_close_usable);
-        assert_eq!(adjustment_basis, MarketAdjustmentBasis::RawProviderField);
+        check_eq!(currency, None);
+        check!(!raw_usd_close_usable);
+        check_eq!(adjustment_basis, MarketAdjustmentBasis::RawProviderField);
         Ok(())
     }
 
@@ -1610,8 +1610,8 @@ mod tests {
             "2026-12-07",
             &mut collector,
         )?;
-        assert!(matches!(price, MarketPriceStatus::Unavailable { .. }));
-        assert!(matches!(price_req, MarketRequestStatus::ParseFailed { .. }));
+        check!(matches!(price, MarketPriceStatus::Unavailable { .. }));
+        check!(matches!(price_req, MarketRequestStatus::ParseFailed { .. }));
 
         // Stale TwelveData date must be withheld as Unavailable via exact_price_row.
         let stale_payload = RawPayload::new(
@@ -1633,7 +1633,7 @@ mod tests {
             "2026-12-07",
             &mut collector,
         )?;
-        assert!(matches!(stale_price, MarketPriceStatus::Unavailable { .. }));
+        check!(matches!(stale_price, MarketPriceStatus::Unavailable { .. }));
 
         // Non-empty splits with Unavailable price must NOT yield ProviderState::Success.
         let outcome = MarketProviderOutcome {
@@ -1665,14 +1665,14 @@ mod tests {
             split_payload: None,
             gaps: Vec::new(),
         };
-        assert_eq!(provider_state(&outcome), ProviderState::Unavailable);
+        check_eq!(provider_state(&outcome), ProviderState::Unavailable);
 
         // ParseFailed request must yield ProviderState::Error.
         let err_outcome = MarketProviderOutcome {
             price_request: price_req,
             ..outcome
         };
-        assert_eq!(provider_state(&err_outcome), ProviderState::Error);
+        check_eq!(provider_state(&err_outcome), ProviderState::Error);
         Ok(())
     }
 }

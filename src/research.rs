@@ -3209,8 +3209,7 @@ mod filter6_proxy_extraction_tests {
     use std::collections::BTreeMap;
 
     fn body(words: &str) -> String {
-        let repeated = words.repeat(8);
-        repeated
+        words.repeat(8)
     }
 
     #[test]
@@ -3323,22 +3322,32 @@ mod filter6_proxy_extraction_tests {
     }
 
     #[test]
-    fn preserves_decimals_and_rejects_unfinished_sentence_fragments() {
+    fn preserves_decimals_and_rejects_unfinished_sentence_fragments()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let source = "The committee reduced the maximum performance award payout factor from 3.0x to 2.5x of target for named executive officers.";
         let sections =
             extract_proxy_filter6_sections(&format!("<p>{source}</p>"), 4_096).unwrap_or_default();
-        assert_eq!(sections.len(), 1);
-        assert!(sections[0].text.contains("3.0x to 2.5x of target"));
-        assert!(
+        check_eq!(sections.len(), 1);
+        check!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .text
+                .contains("3.0x to 2.5x of target")
+        );
+        check!(
             proxy_filter6_relevant_sentences(
                 "The committee chose these as measures for the 2023 PSUs in"
             )
             .is_empty()
         );
+
+        Ok(())
     }
 
     #[test]
-    fn retrieves_scoped_visible_paragraphs_without_a_topic_heading() {
+    fn retrieves_scoped_visible_paragraphs_without_a_topic_heading()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<html><body><a href='#succession'>CEO succession</a>",
             "<p>The committee conducts an annual review of CEO and senior executive succession, identifies internal successors, and evaluates leadership development plans.</p>",
@@ -3347,13 +3356,13 @@ mod filter6_proxy_extraction_tests {
             "</body></html>"
         );
         let sections = extract_proxy_filter6_sections(html, 4_096).unwrap_or_default();
-        assert_eq!(sections.len(), 2);
-        assert!(
+        check_eq!(sections.len(), 2);
+        check!(
             sections
                 .iter()
                 .all(|section| section.start_line > 0 && section.end_line >= section.start_line)
         );
-        assert!(
+        check!(
             !sections
                 .iter()
                 .any(|section| section.text.contains("Sustainability Report"))
@@ -3361,10 +3370,10 @@ mod filter6_proxy_extraction_tests {
         let paragraph = sections
             .iter()
             .find(|section| section.title == "Proxy statement paragraph")
-            .expect("substantive paragraph was recovered");
+            .ok_or_else(|| std::io::Error::other("substantive paragraph was recovered"))?;
         let quote = "The committee conducts an annual review of CEO and senior executive succession, identifies internal successors, and evaluates leadership development plans.";
-        assert!(paragraph.text.contains(quote));
-        assert_eq!(paragraph.end_line, paragraph.start_line + 1);
+        check!(paragraph.text.contains(quote));
+        check_eq!(paragraph.end_line, paragraph.start_line + 1);
         let pack = EvidencePack {
             schema_version: 1,
             registry_version: "r1".into(),
@@ -3383,16 +3392,18 @@ mod filter6_proxy_extraction_tests {
             questions: Vec::new(),
             hash: String::new(),
         };
-        assert!(quote_location_valid(
+        check!(quote_location_valid(
             &pack,
             quote,
             &format!("section:0:{}", paragraph.start_line + 1)
         ));
-        assert!(!quote_location_valid(
+        check!(!quote_location_valid(
             &pack,
             quote,
             &format!("section:0:{}", paragraph.start_line)
         ));
+
+        Ok(())
     }
 
     #[test]
@@ -3420,18 +3431,23 @@ mod filter6_proxy_extraction_tests {
     }
 
     #[test]
-    fn self_closing_table_cells_do_not_swallow_later_evidence_blocks() {
+    fn self_closing_table_cells_do_not_swallow_later_evidence_blocks()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<table><tr><td>Page number</td><td colspan='3' style='padding:0 1pt'/></tr></table>",
             "<div style='margin-bottom:2pt'><span>The Nominating and Governance Committee is responsible for succession planning for senior management, including the Chief Executive Officer;</span></div>"
         );
         let sections = extract_proxy_filter6_sections(html, 4_096).unwrap_or_default();
-        assert_eq!(sections.len(), 1);
-        assert!(
-            sections[0]
+        check_eq!(sections.len(), 1);
+        check!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
                 .text
                 .contains("succession planning for senior management")
         );
+
+        Ok(())
     }
 
     #[test]
@@ -3489,19 +3505,20 @@ mod current_html_visibility_tests {
     };
 
     #[test]
-    fn current_renderer_excludes_hidden_heading_body_and_inline_descendants() {
+    fn current_renderer_excludes_hidden_heading_body_and_inline_descendants()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let terms = ["succession"];
         let hidden = concat!(
             "<h2 style='display:none'>CEO Succession Planning</h2>",
             "<p hidden>The board reviews CEO and senior executive succession plans and identifies internal successors for leadership transition.</p>",
             "<h2>Other Governance</h2><p>Visible governance text without the requested evidence.</p>"
         );
-        assert!(extract_html_sections(hidden, &terms, 4_096).is_ok());
+        check!(extract_html_sections(hidden, &terms, 4_096).is_ok());
         let visible = without_inert_html_regions(hidden).unwrap_or_default();
-        assert!(visible.len() < hidden.len());
-        assert_eq!(visible.matches('\n').count(), hidden.matches('\n').count());
-        assert!(extract_html_sections(&visible, &terms, 4_096).is_err());
-        assert!(
+        check!(visible.len() < hidden.len());
+        check_eq!(visible.matches('\n').count(), hidden.matches('\n').count());
+        check!(extract_html_sections(&visible, &terms, 4_096).is_err());
+        check!(
             extract_source_sections_for_engine(
                 "deep",
                 &BTreeSet::from([6]),
@@ -3520,17 +3537,31 @@ mod current_html_visibility_tests {
         );
         let visible = without_inert_html_regions(mixed).unwrap_or_default();
         let sections = extract_html_sections(&visible, &terms, 4_096).unwrap_or_default();
-        assert_eq!(sections.len(), 1);
-        assert!(
-            sections[0]
+        check_eq!(sections.len(), 1);
+        check!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
                 .text
                 .contains("CEO and senior executive succession plans")
         );
-        assert!(!sections[0].text.contains("identifies internal successors"));
+        check!(
+            !sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .text
+                .contains("identifies internal successors")
+        );
 
         let legacy = extract_html_sections(mixed, &terms, 4_096).unwrap_or_default();
-        assert!(legacy[0].text.contains("identifies internal successors"));
-        assert!(
+        check!(
+            legacy
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing legacy"))?
+                .text
+                .contains("identifies internal successors")
+        );
+        check!(
             extract_source_sections_for_engine(
                 "deep",
                 &BTreeSet::from([5]),
@@ -3541,29 +3572,33 @@ mod current_html_visibility_tests {
             )
             .is_err()
         );
+
+        Ok(())
     }
 
     #[test]
-    fn current_renderer_handles_aria_hidden_and_ix_hidden_containers() {
+    fn current_renderer_handles_aria_hidden_and_ix_hidden_containers()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = concat!(
             "<div aria-hidden='true'><h2>CEO Succession Planning</h2><p>The committee reviews CEO and senior executive succession plans and discusses leadership transition.</p></div>",
             "<ix:hidden><h2>CEO Succession Planning</h2><p>The committee reviews CEO and senior executive succession plans and discusses leadership transition.</p></ix:hidden>"
         );
         let visible = without_inert_html_regions(html).unwrap_or_default();
-        assert!(extract_html_sections(&visible, &["succession"], 4_096).is_err());
+        check!(extract_html_sections(&visible, &["succession"], 4_096).is_err());
 
         let data_attribute = "<h2>CEO Succession Planning</h2><p data-hidden='true'>The committee reviews CEO and senior executive succession plans and discusses leadership transition.</p>";
         let visible = without_inert_html_regions(data_attribute).unwrap_or_default();
-        assert!(visible.contains("The committee reviews"));
+        check!(visible.contains("The committee reviews"));
 
         let relationship = format!(
             "<div style='display:none'><ix:header><ix:resources><ix:relationship ref='{}'/></ix:resources></ix:header></div><h2>Business</h2><p>The company provides products and services to customers in its markets.</p>",
             "x".repeat(22 * 1024)
         );
-        let visible = without_inert_html_regions(&relationship)
-            .expect("bounded oversized tag inside hidden metadata is discarded");
-        assert!(visible.contains("The company provides products"));
-        assert!(!visible.contains("relationship"));
+        let visible = without_inert_html_regions(&relationship)?;
+        check!(visible.contains("The company provides products"));
+        check!(!visible.contains("relationship"));
+
+        Ok(())
     }
 }
 
@@ -3671,12 +3706,11 @@ mod amendment_pack_tests {
     }
 
     #[test]
-    fn original_only_answer_is_unknown_when_managed_amendment_exists() {
+    fn original_only_answer_is_unknown_when_managed_amendment_exists()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let registry = QuestionRegistry::load(std::path::Path::new("questions.toml"));
-        assert!(registry.is_ok());
-        let Some(registry) = registry.ok() else {
-            return;
-        };
+        check!(registry.is_ok());
+        let registry = registry?;
         let annual =
             format!("<h2>Risk Factors</h2><p>Original evidence. {RISK_BODY}</p>").into_bytes();
         let amendment =
@@ -3692,25 +3726,22 @@ mod amendment_pack_tests {
                 chronology_ambiguous: false,
             }],
         );
-        assert!(assembled.is_ok(), "{assembled:?}");
-        let Some(pack) = assembled.ok() else {
-            return;
-        };
+        check!(assembled.is_ok(), "{assembled:?}");
+        let pack = assembled?;
         let original = pack
             .sections
             .iter()
             .position(|section| section.source_reference == "original-accession/annual.htm");
-        assert!(original.is_some());
-        let Some(original) = original else {
-            return;
-        };
-        let section = &pack.sections[original];
+        check!(original.is_some());
+        let original = original.ok_or("missing original")?;
+        let section = pack
+            .sections
+            .get(original)
+            .ok_or_else(|| std::io::Error::other("missing sections"))?;
         let quote = "Original evidence";
         let offset = section.text.find(quote);
-        assert!(offset.is_some());
-        let Some(offset) = offset else {
-            return;
-        };
+        check!(offset.is_some());
+        let offset = offset.ok_or("missing offset")?;
         let line = section.start_line.saturating_add(
             section
                 .text
@@ -3763,9 +3794,9 @@ mod amendment_pack_tests {
                 flag_answers: BTreeMap::new(),
             },
         );
-        assert!(verification.is_ok(), "{verification:?}");
+        check!(verification.is_ok(), "{verification:?}");
         if let Ok(verified) = verification {
-            assert!(
+            check!(
                 verified
                     .answers
                     .iter()
@@ -3777,6 +3808,8 @@ mod amendment_pack_tests {
                     .all(|answer| answer.assessment == Assessment::Unknown)
             );
         }
+
+        Ok(())
     }
 
     #[test]
@@ -5553,18 +5586,19 @@ mod quote_location_tests {
     }
 
     #[test]
-    fn raw_business_body_quotes_keep_physical_lines_through_truncation() {
+    fn raw_business_body_quotes_keep_physical_lines_through_truncation()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let minified = format!(
             "{}<h2>Item 1. Business</h2><p>Our company sells essential products to customers. Quote target is on this single physical line, followed by additional operating context that exceeds the excerpt cap.</p><h2>Item 1A. Risk Factors</h2>",
             "\n".repeat(8)
         );
-        let section = extract_business_body(&minified, 120).unwrap();
-        assert_eq!(section.start_line, 9);
-        assert_eq!(section.end_line, 9);
-        assert!(section.text.contains("Quote target"));
+        let section = extract_business_body(&minified, 120)?;
+        check_eq!(section.start_line, 9);
+        check_eq!(section.end_line, 9);
+        check!(section.text.contains("Quote target"));
         let pack = evidence_pack_with_section(section);
-        assert!(quote_location_valid(&pack, "Quote target", "section:0:9"));
-        assert!(!quote_location_valid(&pack, "Quote target", "section:0:10"));
+        check!(quote_location_valid(&pack, "Quote target", "section:0:9"));
+        check!(!quote_location_valid(&pack, "Quote target", "section:0:10"));
 
         let multiline = concat!(
             "<h2>Item 1. Business</h2>\n",
@@ -5573,21 +5607,23 @@ mod quote_location_tests {
             "<p>Additional operating context follows beyond the excerpt budget with enough prose to force truncation.</p>\n",
             "<h2>Item 1A. Risk Factors</h2>"
         );
-        let section = extract_business_body(multiline, 90).unwrap();
-        assert_eq!(section.start_line, 1);
-        assert_eq!(section.end_line, 3);
-        assert!(section.text.contains("Multiline quote target"));
+        let section = extract_business_body(multiline, 90)?;
+        check_eq!(section.start_line, 1);
+        check_eq!(section.end_line, 3);
+        check!(section.text.contains("Multiline quote target"));
         let pack = evidence_pack_with_section(section);
-        assert!(quote_location_valid(
+        check!(quote_location_valid(
             &pack,
             "Multiline quote target",
             "section:0:3"
         ));
-        assert!(!quote_location_valid(
+        check!(!quote_location_valid(
             &pack,
             "Multiline quote target",
             "section:0:4"
         ));
+
+        Ok(())
     }
 
     fn evidence_pack_with_section(section: EvidenceSection) -> EvidencePack {
@@ -5624,14 +5660,17 @@ mod answer_wire_tests {
     }
 
     #[test]
-    fn lower_case_tiers_and_null_match_wire_format() {
-        let parsed: AnswerFile = serde_json::from_str(&answer("\"a\"")).unwrap();
-        assert_eq!(parsed.certainty_tier, Some(CertaintyTier::A));
-        let parsed: AnswerFile = serde_json::from_str(&answer("null")).unwrap();
-        assert_eq!(parsed.certainty_tier, None);
+    fn lower_case_tiers_and_null_match_wire_format()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let parsed: AnswerFile = serde_json::from_str(&answer("\"a\""))?;
+        check_eq!(parsed.certainty_tier, Some(CertaintyTier::A));
+        let parsed: AnswerFile = serde_json::from_str(&answer("null"))?;
+        check_eq!(parsed.certainty_tier, None);
         // The field is optional in the published schema too.
         let omitted = answer("null").replace(",\"certainty_tier\":null", "");
-        assert!(serde_json::from_str::<AnswerFile>(&omitted).is_ok());
+        check!(serde_json::from_str::<AnswerFile>(&omitted).is_ok());
+
+        Ok(())
     }
 }
 
@@ -5668,27 +5707,33 @@ mod business_body_tests {
     const OPERATING_DESCRIPTION: &str = "We design and manufacture products for customers in several markets. We operate facilities across the country and provide services through our business segments. Our products serve industrial and commercial customers. We develop systems, deliver support, and sell equipment through a network of distributors. Our operations include research, production, and maintenance activities that are performed by employees in multiple regions. We continue to invest in the products and services that support our customers.";
 
     #[test]
-    fn returns_actual_business_body_and_excludes_linked_toc_and_item_1a() {
+    fn returns_actual_business_body_and_excludes_linked_toc_and_item_1a()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = format!(
             "<table><tr><td><a href=\"#item1\">Item 1. Business</a></td></tr><tr><td><a href=\"#item1a\">Item 1A. Risk Factors</a></td></tr></table>\n<h2 id=\"item1\">Items 1 and 2. Business and Properties</h2>\n<p>{OPERATING_DESCRIPTION}</p>\n<h2 id=\"item1a\">Item 1A. Risk Factors</h2>\n<p>Excluded risk discussion follows.</p>"
         );
-        let body = extract_business_body(&html, 4_000).unwrap();
-        assert!(body.title.to_ascii_lowercase().contains("business"));
-        assert!(body.text.contains("manufacture products"));
-        assert_eq!(body.start_line, 2);
-        assert_eq!(body.end_line, 3);
-        assert!(!body.text.contains("Excluded risk discussion"));
-        assert!(!body.text.contains("href"));
+        let body = extract_business_body(&html, 4_000)?;
+        check!(body.title.to_ascii_lowercase().contains("business"));
+        check!(body.text.contains("manufacture products"));
+        check_eq!(body.start_line, 2);
+        check_eq!(body.end_line, 3);
+        check!(!body.text.contains("Excluded risk discussion"));
+        check!(!body.text.contains("href"));
+
+        Ok(())
     }
 
     #[test]
-    fn handles_headings_joined_across_inline_markup() {
+    fn handles_headings_joined_across_inline_markup()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = format!(
             "<p><strong>Item 1.</strong><span> Business</span></p><p>We manu<span>facture</span> products for customers and operate facilities across the country. {OPERATING_DESCRIPTION}</p><p><strong>Item 1A.</strong><span> Risk Factors</span></p>"
         );
-        let body = extract_business_body(&html, 4_000).unwrap();
-        assert!(body.text.contains("customers"));
-        assert!(body.text.contains("manufacture products"));
+        let body = extract_business_body(&html, 4_000)?;
+        check!(body.text.contains("customers"));
+        check!(body.text.contains("manufacture products"));
+
+        Ok(())
     }
 
     #[test]
@@ -5699,14 +5744,17 @@ mod business_body_tests {
     }
 
     #[test]
-    fn truncation_keeps_physical_bounds_for_one_line_filings() {
+    fn truncation_keeps_physical_bounds_for_one_line_filings()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let html = format!(
             "<h2>Item 1. Business</h2><p>{OPERATING_DESCRIPTION}</p><p>{OPERATING_DESCRIPTION}</p><h2>Item 1A. Risk Factors</h2>"
         );
-        let body = extract_business_body(&html, 180).unwrap();
-        assert!(body.text.len() <= 180);
-        assert_eq!(body.start_line, 1);
-        assert_eq!(body.end_line, 1);
+        let body = extract_business_body(&html, 180)?;
+        check!(body.text.len() <= 180);
+        check_eq!(body.start_line, 1);
+        check_eq!(body.end_line, 1);
+
+        Ok(())
     }
 
     #[test]
@@ -5720,19 +5768,25 @@ mod business_body_tests {
     }
 
     #[test]
-    fn safely_bounds_safe_harbor_and_definition_candidates_for_shared_gate() {
+    fn safely_bounds_safe_harbor_and_definition_candidates_for_shared_gate()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let safe_harbor = "<h2>Item 1. Business</h2><p>Forward-looking statements are subject to risks and uncertainties. Readers should review the filing's cautionary language and other disclosure for a discussion of assumptions and factors that could cause future results to differ from expectations.</p><h2>Item 1A. Risk Factors</h2>";
-        let safe_harbor_body = extract_business_body(safe_harbor, 4_000).unwrap();
-        assert!(safe_harbor_body.text.contains("Forward-looking statements"));
+        let safe_harbor_body = extract_business_body(safe_harbor, 4_000)?;
+        check!(safe_harbor_body.text.contains("Forward-looking statements"));
         let definitions = "<h2>Item 1. Business</h2><p>Definitions: the terms used in this report describe the issuer's subsidiaries and the meanings of their legal names. These definitions explain abbreviations and cross references throughout the filing. They do not describe products, customers, facilities, sales, or operations.</p><h2>Item 1A. Risk Factors</h2>";
-        let definitions_body = extract_business_body(definitions, 4_000).unwrap();
-        assert!(definitions_body.text.contains("Definitions"));
+        let definitions_body = extract_business_body(definitions, 4_000)?;
+        check!(definitions_body.text.contains("Definitions"));
+
+        Ok(())
     }
 
     #[test]
-    fn keeps_aptv_like_reorganization_candidate_for_shared_rejection() {
+    fn keeps_aptv_like_reorganization_candidate_for_shared_rejection()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let aptv_like = "<h2>Item 1. Business</h2><p>In December, the former parent completed a reorganization transaction. A newly listed parent was established and shares were exchanged on a one-for-one basis. The former parent became a wholly owned subsidiary, and its shareholders became shareholders of the new parent. The section describes the transaction structure and the resulting corporate ownership relationships, but does not describe issuer operations, products, services, customers, or facilities.</p><h2>Item 1A. Risk Factors</h2>";
-        let candidate = extract_business_body(aptv_like, 4_000).unwrap();
-        assert!(candidate.text.contains("reorganization transaction"));
+        let candidate = extract_business_body(aptv_like, 4_000)?;
+        check!(candidate.text.contains("reorganization transaction"));
+
+        Ok(())
     }
 }

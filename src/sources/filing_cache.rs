@@ -168,21 +168,21 @@ mod tests {
         let hit = cache
             .find(&request)?
             .ok_or_else(|| Error::Integrity("cache miss".into()))?;
-        assert_eq!(hit.bytes, original.bytes);
-        assert_eq!(hit.retrieved_at, original.reference.retrieved_at);
+        check_eq!(hit.bytes, original.bytes);
+        check_eq!(hit.retrieved_at, original.reference.retrieved_at);
 
         request.subject = Some("cik:0000000124".into());
-        assert!(cache.find(&request)?.is_none());
+        check!(cache.find(&request)?.is_none());
         request.subject = original.reference.subject;
         request.dataset = Dataset::Proxy;
-        assert!(cache.find(&request)?.is_none());
+        check!(cache.find(&request)?.is_none());
         request.dataset = Dataset::AnnualReport;
         request.query.push(("key", "value".into()));
-        assert!(cache.find(&request)?.is_none());
+        check!(cache.find(&request)?.is_none());
 
         request.query.clear();
         std::fs::write(&path, b"changed body")?;
-        assert!(matches!(cache.find(&request), Err(Error::Integrity(_))));
+        check!(matches!(cache.find(&request), Err(Error::Integrity(_))));
         Ok(())
     }
 
@@ -259,7 +259,7 @@ mod tests {
             archive: root.path().to_owned(),
             filings: FilingCache::index(snapshot)?,
         };
-        assert_eq!(cache.filings.len(), 3);
+        check_eq!(cache.filings.len(), 3);
         for expected in [&p1, &p2, &p3] {
             let req = Request {
                 dataset: expected.reference.dataset.clone(),
@@ -271,7 +271,7 @@ mod tests {
             let hit = cache
                 .find(&req)?
                 .ok_or_else(|| Error::Integrity("expected cache hit".into()))?;
-            assert_eq!(hit.bytes, expected.bytes);
+            check_eq!(hit.bytes, expected.bytes);
         }
         Ok(())
     }
@@ -341,7 +341,7 @@ mod tests {
         );
         let subsec_index =
             FilingCache::index(make_snap(vec![&older_whole_second, &newer_subsecond]))?;
-        assert_eq!(
+        check_eq!(
             subsec_index.get(&key).map(|r| r.hash.as_str()),
             Some(newer_subsecond.reference.hash.as_str())
         );
@@ -350,7 +350,7 @@ mod tests {
             &newest_offset,
             &older_whole_second,
         ]))?;
-        assert_eq!(
+        check_eq!(
             offset_index.get(&key).map(|r| r.hash.as_str()),
             Some(newest_offset.reference.hash.as_str())
         );

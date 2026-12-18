@@ -1431,7 +1431,7 @@ mod tests {
         let result = parsed
             .get("ABC")
             .ok_or_else(|| Error::Integrity("fixture ticker result missing".into()))?;
-        assert_eq!(
+        check_eq!(
             result.price.amount(),
             Some(Decimal::new(135, 1)),
             "gaps: {:?}; attempts: {:?}",
@@ -1443,22 +1443,22 @@ mod tests {
                 "fixture close should retain provenance".into(),
             ));
         };
-        assert!(
+        check!(
             provenance
                 .transformations
                 .iter()
                 .any(|value| value == "asof=2026-12-05")
         );
-        assert_eq!(result.price_date.as_deref(), Some("2026-12-04"));
-        assert_eq!(result.splits.len(), 2);
+        check_eq!(result.price_date.as_deref(), Some("2026-12-04"));
+        check_eq!(result.splits.len(), 2);
         let xyz = parsed
             .get("XYZ")
             .ok_or_else(|| Error::Integrity("fixture class result missing".into()))?;
-        assert_eq!(xyz.price.amount(), Some(Decimal::from(22)));
-        assert_eq!(xyz.price_date.as_deref(), Some("2026-12-04"));
-        assert_eq!(xyz.splits.len(), 2);
-        assert!(!result.split_coverage.complete);
-        assert_eq!(
+        check_eq!(xyz.price.amount(), Some(Decimal::from(22)));
+        check_eq!(xyz.price_date.as_deref(), Some("2026-12-04"));
+        check_eq!(xyz.splits.len(), 2);
+        check!(!result.split_coverage.complete);
+        check_eq!(
             collector
                 .references
                 .iter()
@@ -1478,7 +1478,7 @@ mod tests {
                 let Observation::Value { provenance, .. } = observation else {
                     return Err(Error::Integrity("fixture observation missing".into()));
                 };
-                assert!(
+                check!(
                     collector.references.iter().any(|reference| {
                         reference.hash == provenance.payload_hash
                             && reference.dataset == dataset
@@ -1490,15 +1490,15 @@ mod tests {
                 );
             }
         }
-        assert_eq!(collector.references.len(), 12);
-        assert!(collector.attempts.iter().all(|attempt| {
+        check_eq!(collector.references.len(), 12);
+        check!(collector.attempts.iter().all(|attempt| {
             attempt.source.starts_with("synthetic:alpaca:")
                 && attempt.state == crate::model::AttemptState::Success
         }));
-        assert!(collector.gaps.iter().any(|gap| {
+        check!(collector.gaps.iter().any(|gap| {
             gap.subject.as_deref() == Some("ABC") && gap.code == "split_history_coverage_unverified"
         }));
-        assert!(collector.gaps.iter().any(|gap| {
+        check!(collector.gaps.iter().any(|gap| {
             gap.subject.as_deref() == Some("XYZ") && gap.code == "split_history_coverage_unverified"
         }));
         Ok(())
@@ -1516,13 +1516,13 @@ mod tests {
                 ("currency", "USD"),
                 ("asof", "2026-12-04"),
             ] {
-                assert!(
+                check!(
                     params
                         .iter()
                         .any(|(key, value)| *key == expected.0 && value == expected.1)
                 );
             }
-            assert_eq!(
+            check_eq!(
                 params
                     .iter()
                     .find(|(key, _)| *key == "page_token")
@@ -1531,12 +1531,12 @@ mod tests {
             );
         }
         let split = split_params("ABC", "2016-01-01", "2026-12-04", None)?;
-        assert!(
+        check!(
             split
                 .iter()
                 .any(|(key, value)| *key == "data_quality" && value == "all")
         );
-        assert!(
+        check!(
             split
                 .iter()
                 .any(|(key, value)| *key == "region" && value == "us")
@@ -1546,7 +1546,7 @@ mod tests {
 
     #[test]
     fn historical_identity_date_must_not_precede_requested_bar_end() -> Result<()> {
-        assert!(
+        check!(
             BarQuery::new(
                 vec!["ABC".into()],
                 "2026-11-01",
@@ -1579,20 +1579,20 @@ mod tests {
             "2026-12-04",
             &mut gaps,
         )?;
-        assert_eq!(parsed.price.amount(), Some(Decimal::new(135, 1)));
-        assert_eq!(parsed.price_date.as_deref(), Some("2026-12-04"));
+        check_eq!(parsed.price.amount(), Some(Decimal::new(135, 1)));
+        check_eq!(parsed.price_date.as_deref(), Some("2026-12-04"));
         let split = parsed
             .splits
             .first()
             .ok_or_else(|| Error::Invalid("fixture split missing".into()))?;
-        assert_eq!(split.numerator.amount(), Some(Decimal::from(4)));
-        assert!(!parsed.split_coverage.complete);
-        assert!(
+        check_eq!(split.numerator.amount(), Some(Decimal::from(4)));
+        check!(!parsed.split_coverage.complete);
+        check!(
             gaps.iter()
                 .any(|gap| gap.code == "split_history_coverage_unverified")
         );
         match &parsed.price {
-            Observation::Value { provenance, .. } => assert_eq!(provenance.unit, "USD_per_share"),
+            Observation::Value { provenance, .. } => check_eq!(provenance.unit, "USD_per_share"),
             Observation::Missing { .. } | Observation::NotApplicable { .. } => {
                 return Err(Error::Invalid("fixture close was not retained".into()));
             }
@@ -1628,13 +1628,13 @@ mod tests {
             "2026-12-04",
             &mut gaps,
         )?;
-        assert!(parsed.price.amount().is_none());
-        assert!(!parsed.split_coverage.complete);
-        assert!(
+        check!(parsed.price.amount().is_none());
+        check!(!parsed.split_coverage.complete);
+        check!(
             gaps.iter()
                 .any(|gap| gap.code == "market_data_pages_incomplete")
         );
-        assert!(gaps.iter().any(|gap| gap.code == "price_unavailable"));
+        check!(gaps.iter().any(|gap| gap.code == "price_unavailable"));
         Ok(())
     }
 
@@ -1666,20 +1666,20 @@ mod tests {
             "2026-12-04",
             &mut gaps,
         )?;
-        assert!(parsed.price.amount().is_none());
+        check!(parsed.price.amount().is_none());
         let event = parsed
             .splits
             .first()
             .ok_or_else(|| Error::Invalid("fixture event missing".into()))?;
-        assert!(event.numerator.amount().is_none());
-        assert!(gaps.iter().any(|gap| gap.code == "invalid_market_close"));
-        assert!(gaps.iter().any(|gap| gap.code == "invalid_split_ratio"));
+        check!(event.numerator.amount().is_none());
+        check!(gaps.iter().any(|gap| gap.code == "invalid_market_close"));
+        check!(gaps.iter().any(|gap| gap.code == "invalid_split_ratio"));
         Ok(())
     }
 
     #[test]
     fn unsupported_query_currency_and_pre_2016_history_are_rejected() -> Result<()> {
-        assert!(
+        check!(
             BarQuery::new(
                 vec!["ABC".into()],
                 "2015-12-31",
@@ -1694,7 +1694,7 @@ mod tests {
         let bars = bar_page()?;
         let splits = split_page()?;
         let mut gaps = Vec::new();
-        assert!(
+        check!(
             parse_symbol_market_data(
                 "ABC",
                 &query,

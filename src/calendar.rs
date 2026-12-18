@@ -131,11 +131,11 @@ mod tests {
     #[test]
     fn historical_prices_include_the_selected_session_once() -> Result<()> {
         let capture = "2026-12-17T13:00:00Z";
-        assert_eq!(historical_price_end("2026-12-16", capture)?, "2026-12-16");
-        assert_eq!(historical_price_end("2026-12-17", capture)?, "2026-12-16");
-        assert_eq!(historical_price_end("2026-12-18", capture)?, "2026-12-16");
-        assert_eq!(historical_price_end("2026-12-13", capture)?, "2026-12-11");
-        assert_eq!(
+        check_eq!(historical_price_end("2026-12-16", capture)?, "2026-12-16");
+        check_eq!(historical_price_end("2026-12-17", capture)?, "2026-12-16");
+        check_eq!(historical_price_end("2026-12-18", capture)?, "2026-12-16");
+        check_eq!(historical_price_end("2026-12-13", capture)?, "2026-12-11");
+        check_eq!(
             historical_price_end("2026-12-25", "2026-12-28T12:00:00Z")?,
             "2026-12-24"
         );
@@ -144,34 +144,34 @@ mod tests {
 
     #[test]
     fn market_cutoff_uses_eastern_midnight_in_both_seasons() -> Result<()> {
-        assert_eq!(
+        check_eq!(
             historical_price_end("2026-12-16", "2026-12-17T04:59:59Z")?,
             "2026-12-15"
         );
-        assert_eq!(
+        check_eq!(
             historical_price_end("2026-12-16", "2026-12-17T05:00:00Z")?,
             "2026-12-16"
         );
-        assert_eq!(
+        check_eq!(
             historical_price_end("2026-06-10", "2026-06-11T03:59:59Z")?,
             "2026-06-09"
         );
-        assert_eq!(
+        check_eq!(
             historical_price_end("2026-06-10", "2026-06-11T04:00:00Z")?,
             "2026-06-10"
         );
-        assert!(historical_price_end("2026-06-10", "bad").is_err());
+        check!(historical_price_end("2026-06-10", "bad").is_err());
         Ok(())
     }
 
     #[test]
     fn last_session_skips_weekends_and_holidays() -> Result<()> {
         // Saturday 2026-12-12 -> Friday 2026-12-11.
-        assert_eq!(last_session_before("2026-12-12")?, "2026-12-11");
+        check_eq!(last_session_before("2026-12-12")?, "2026-12-11");
         // Monday 2026-12-14 -> Friday 2026-12-11.
-        assert_eq!(last_session_before("2026-12-14")?, "2026-12-11");
+        check_eq!(last_session_before("2026-12-14")?, "2026-12-11");
         // Saturday 2026-12-26 -> Thursday 2026-12-24 (Christmas closed).
-        assert_eq!(last_session_before("2026-12-26")?, "2026-12-24");
+        check_eq!(last_session_before("2026-12-26")?, "2026-12-24");
         Ok(())
     }
 }

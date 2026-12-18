@@ -415,45 +415,63 @@ mod tests {
             &mut stage,
             Provider::fixture(&fixture_root)?,
         )?;
-        assert_eq!(snapshot.mode, SnapshotMode::Fixture);
-        assert!(!snapshot.universe.membership_complete);
-        assert_eq!(snapshot.universe.sponsor_position_count, Some(3));
-        assert_eq!(snapshot.universe.non_equity_positions.len(), 2);
-        assert_eq!(snapshot.securities.len(), 1);
-        assert!(snapshot.issuers[0].annuals.is_empty());
-        assert!(snapshot.securities[0].price.amount().is_none());
-        assert!(
+        check_eq!(snapshot.mode, SnapshotMode::Fixture);
+        check!(!snapshot.universe.membership_complete);
+        check_eq!(snapshot.universe.sponsor_position_count, Some(3));
+        check_eq!(snapshot.universe.non_equity_positions.len(), 2);
+        check_eq!(snapshot.securities.len(), 1);
+        check!(
+            snapshot
+                .issuers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing issuers"))?
+                .annuals
+                .is_empty()
+        );
+        check!(
+            snapshot
+                .securities
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing securities"))?
+                .price
+                .amount()
+                .is_none()
+        );
+        check!(
             snapshot
                 .attempts
                 .iter()
                 .all(|attempt| !attempt.source.contains("fmp"))
         );
-        assert!(
+        check!(
             snapshot
                 .payloads
                 .iter()
                 .any(|reference| reference.source.contains("ssga/")
                     && reference.dataset == Dataset::EtfHoldings)
         );
-        assert!(
+        check!(
             snapshot
                 .gaps
                 .iter()
                 .any(|gap| gap.code == "free_close_price_unavailable")
         );
-        assert!(
+        check!(
             snapshot
                 .gaps
                 .iter()
                 .any(|gap| gap.code == "free_split_history_incomplete")
         );
-        assert!(
-            snapshot.securities[0]
+        check!(
+            snapshot
+                .securities
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing securities"))?
                 .split_history_coverage
                 .as_ref()
                 .is_some_and(|coverage| !coverage.complete)
         );
-        assert!(
+        check!(
             snapshot
                 .gaps
                 .iter()
@@ -510,8 +528,8 @@ mod tests {
             .securities
             .first()
             .ok_or_else(|| Error::Integrity("fixture security".into()))?;
-        assert_eq!(security.price_date.as_deref(), Some("2026-12-16"));
-        assert_eq!(
+        check_eq!(security.price_date.as_deref(), Some("2026-12-16"));
+        check_eq!(
             security.price.amount(),
             Some(rust_decimal::Decimal::from(12))
         );
@@ -520,8 +538,8 @@ mod tests {
             .as_ref()
             .and_then(|h| h.daily_endpoints.last())
             .ok_or_else(|| Error::Integrity("fixture trend anchor".into()))?;
-        assert_eq!(anchor.date, "2026-12-16");
-        assert_eq!(Some(anchor.split_adjusted_close), security.price.amount());
+        check_eq!(anchor.date, "2026-12-16");
+        check_eq!(Some(anchor.split_adjusted_close), security.price.amount());
         Ok(())
     }
 
@@ -557,21 +575,21 @@ mod tests {
             &mut stage,
             Provider::fixture(&fixture_root)?,
         )?;
-        assert_eq!(snapshot.universe.source, "synthetic:local:etf/holdings.csv");
-        assert_eq!(snapshot.universe.sponsor_position_count, Some(1));
-        assert!(!snapshot.universe.membership_complete);
-        assert_eq!(snapshot.securities.len(), 1);
-        assert!(snapshot.payloads.iter().any(|reference| {
+        check_eq!(snapshot.universe.source, "synthetic:local:etf/holdings.csv");
+        check_eq!(snapshot.universe.sponsor_position_count, Some(1));
+        check!(!snapshot.universe.membership_complete);
+        check_eq!(snapshot.securities.len(), 1);
+        check!(snapshot.payloads.iter().any(|reference| {
             reference.source == "synthetic:local:etf/holdings.csv"
                 && reference.dataset == Dataset::EtfHoldings
         }));
-        assert!(
+        check!(
             snapshot
                 .payloads
                 .iter()
                 .all(|reference| !reference.source.contains("ssga/"))
         );
-        assert!(
+        check!(
             snapshot
                 .attempts
                 .iter()
@@ -612,23 +630,24 @@ mod tests {
             &mut stage,
             Provider::fixture(&fixture_root)?,
         );
-        let Error::RefreshBlocked { evidence, .. } =
-            result.expect_err("wrong roster date must block")
+        let Error::RefreshBlocked { evidence, .. } = result
+            .err()
+            .ok_or_else(|| std::io::Error::other("wrong roster date must block"))?
         else {
             return Err(Error::Source(
                 "wrong date did not produce archived failure evidence".into(),
             ));
         };
-        assert!(
+        check!(
             evidence
                 .gaps
                 .iter()
                 .any(|gap| gap.code == "holdings_effective_date_unverified")
         );
-        assert!(evidence.attempts.iter().any(|attempt| {
+        check!(evidence.attempts.iter().any(|attempt| {
             attempt.source == "synthetic:local:etf/holdings.csv" && attempt.payload_hash.is_some()
         }));
-        assert!(stage.payload_refs()?.iter().any(|reference| {
+        check!(stage.payload_refs()?.iter().any(|reference| {
             reference.source == "synthetic:local:etf/holdings.csv"
                 && reference.dataset == Dataset::EtfHoldings
         }));
@@ -667,20 +686,21 @@ mod tests {
             &mut stage,
             Provider::fixture(&fixture_root)?,
         );
-        let Error::RefreshBlocked { evidence, .. } =
-            result.expect_err("a non-equity-only roster cannot produce an empty snapshot")
+        let Error::RefreshBlocked { evidence, .. } = result.err().ok_or_else(|| {
+            std::io::Error::other("a non-equity-only roster cannot produce an empty snapshot")
+        })?
         else {
             return Err(Error::Source(
                 "non-equity-only roster did not produce archived failure evidence".into(),
             ));
         };
-        assert!(evidence.gaps.iter().any(|gap| {
+        check!(evidence.gaps.iter().any(|gap| {
             gap.code == "sponsor_roster_no_equity_positions" && gap.dataset == Dataset::EtfHoldings
         }));
-        assert!(evidence.attempts.iter().any(|attempt| {
+        check!(evidence.attempts.iter().any(|attempt| {
             attempt.source == "synthetic:local:etf/holdings.csv" && attempt.payload_hash.is_some()
         }));
-        assert!(stage.payload_refs()?.iter().any(|reference| {
+        check!(stage.payload_refs()?.iter().any(|reference| {
             reference.source == "synthetic:local:etf/holdings.csv"
                 && reference.dataset == Dataset::EtfHoldings
         }));

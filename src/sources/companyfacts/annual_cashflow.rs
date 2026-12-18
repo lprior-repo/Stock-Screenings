@@ -641,7 +641,8 @@ mod tests {
     }
 
     #[test]
-    fn exact_filed_comparative_recovers_only_the_proven_scope() {
+    fn exact_filed_comparative_recovers_only_the_proven_scope()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let newer = index("0000000001-26-000002", "2026-02-20");
         let earlier = index("0000000001-25-000001", "2025-02-20");
         let reference = "sec/Archives/edgar/data/1/000000000126000002/report.htm";
@@ -652,19 +653,17 @@ mod tests {
             "2026-02-20T00:00:00Z",
             primary_cash_html("0000000001", true, "70").into_bytes(),
         );
-        assert!(body.is_ok());
-        let Ok(body) = body else { return };
+        check!(body.is_ok());
+        let body = body?;
         let filings = [newer, earlier.clone()];
         let source = [body];
-        let Ok(docs) = super::super::documents::filing_documents(
+        let docs = super::super::documents::filing_documents(
             "0000000001",
             "cik:0000000001",
             &filings,
             &source,
             "2026-12-07",
-        ) else {
-            panic!("filing_documents should succeed");
-        };
+        )?;
         let ends = std::collections::BTreeSet::from(["2024-12-31", "2025-12-31"]);
         let data = AnnualCashFlowEvidence::collect(&docs, "0000000001", &ends);
         let old = FilingChoice::from(&earlier);
@@ -682,7 +681,7 @@ mod tests {
             continuing_operating_cash: Some(Decimal::from(200)),
             ..anchor
         };
-        assert!(
+        check!(
             data.field(
                 "continuingCapitalExpenditure",
                 "2024-12-31",
@@ -692,17 +691,17 @@ mod tests {
             .is_none()
         );
 
-        assert_eq!(
+        check_eq!(
             data.field("continuingCapitalExpenditure", "2024-12-31", &anchor, true)
                 .map(|fact| fact.amount),
             Some(Decimal::from(-80))
         );
-        assert_eq!(
+        check_eq!(
             data.field("operatingCashFlow", "2024-12-31", &anchor, true)
                 .map(|fact| fact.amount),
             None
         );
-        assert_eq!(
+        check_eq!(
             data.field(
                 "continuingOperatingCashFlow",
                 "2024-12-31",
@@ -713,10 +712,12 @@ mod tests {
             None
         );
         let wrong_issuer = AnnualCashFlowEvidence::collect(&docs, "0000002222", &ends);
-        assert!(
+        check!(
             wrong_issuer
                 .field("continuingCapitalExpenditure", "2024-12-31", &anchor, true)
                 .is_none()
         );
+
+        Ok(())
     }
 }

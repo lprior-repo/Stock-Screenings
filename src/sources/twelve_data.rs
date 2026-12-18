@@ -369,24 +369,27 @@ mod tests {
     use super::*;
     use crate::model::{Dataset, RawPayload};
 
-    fn payload(source: &str, json: &str) -> RawPayload {
-        RawPayload::new(
+    fn payload(
+        source: &str,
+        json: &str,
+    ) -> std::result::Result<RawPayload, Box<dyn std::error::Error>> {
+        Ok(RawPayload::new(
             source,
             Dataset::Prices,
             Some("AAPL".into()),
             "2026-12-07T00:00:00Z",
             json.as_bytes().to_vec(),
-        )
-        .expect("valid local fixture")
+        )?)
     }
 
     const RAW: &str = r#"{"meta":{"symbol":"AAPL","interval":"1day","currency":"USD","exchange_timezone":"America/New_York","exchange":"NASDAQ","mic_code":"XNGS","type":"Common Stock"},"values":[{"datetime":"2020-08-31","close":"129.039993"},{"datetime":"2020-08-28","close":"499.23001"}],"status":"ok"}"#;
     const SPLITS: &str = r#"{"meta":{"symbol":"AAPL","currency":"USD"},"splits":[{"date":"2020-08-31","description":"4-for-1 split","ratio":0.25,"from_factor":4,"to_factor":1},{"date":"2014-06-09","description":"7-for-1 split","ratio":0.14286,"from_factor":7,"to_factor":1},{"date":"2020-09-01","description":"future split outside requested as_of","ratio":0.5,"from_factor":2,"to_factor":1}]}"#;
 
     #[test]
-    fn archived_aapl_control_keeps_raw_close_and_exact_share_split() {
-        let price = payload("twelvedata:time_series", RAW);
-        let splits = payload("twelvedata:splits", SPLITS);
+    fn archived_aapl_control_keeps_raw_close_and_exact_share_split()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let price = payload("twelvedata:time_series", RAW)?;
+        let splits = payload("twelvedata:splits", SPLITS)?;
         let parsed = parse_market_data(
             &price,
             Some(&splits),
@@ -394,48 +397,52 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             Some("2014-01-01"),
-        )
-        .expect("parse sample control");
+        )?;
         let PriceEvidence::Observed(observed) = parsed.price else {
-            panic!("expected observed close");
+            return Err(std::io::Error::other("expected observed close").into());
         };
-        assert_eq!(observed.close.to_string(), "129.039993");
-        assert_eq!(observed.date, "2020-08-31");
-        assert_eq!(observed.currency.as_deref(), Some("USD"));
-        assert!(observed.raw_usd_close_usable);
-        assert_eq!(observed.adjustment, AdjustmentBasis::RawRequested);
-        assert_eq!(observed.json_pointer, "/values/0/close");
-        assert_eq!(parsed.split_events.len(), 2);
-        let split = &parsed.split_events[1];
-        assert_eq!(split.date, "2020-08-31");
-        assert_eq!(split.numerator, Decimal::from(4));
-        assert_eq!(split.denominator, Decimal::ONE);
-        assert_eq!(split.share_multiplier, Decimal::from(4));
-        assert!(!parsed.split_coverage.complete);
-        let split_only = parse_splits(&splits, "AAPL", "2020-08-31", Some("2014-01-01"))
-            .expect("independent split parse");
-        assert_eq!(split_only.split_events.len(), 2);
-        assert!(
+        check_eq!(observed.close.to_string(), "129.039993");
+        check_eq!(observed.date, "2020-08-31");
+        check_eq!(observed.currency.as_deref(), Some("USD"));
+        check!(observed.raw_usd_close_usable);
+        check_eq!(observed.adjustment, AdjustmentBasis::RawRequested);
+        check_eq!(observed.json_pointer, "/values/0/close");
+        check_eq!(parsed.split_events.len(), 2);
+        let split = &parsed
+            .split_events
+            .get(1)
+            .ok_or_else(|| std::io::Error::other("missing split_events"))?;
+        check_eq!(split.date, "2020-08-31");
+        check_eq!(split.numerator, Decimal::from(4));
+        check_eq!(split.denominator, Decimal::ONE);
+        check_eq!(split.share_multiplier, Decimal::from(4));
+        check!(!parsed.split_coverage.complete);
+        let split_only = parse_splits(&splits, "AAPL", "2020-08-31", Some("2014-01-01"))?;
+        check_eq!(split_only.split_events.len(), 2);
+        check!(
             split_only
                 .split_events
                 .iter()
                 .any(|event| event.date == "2020-08-31")
         );
-        assert!(
+        check!(
             !split_only
                 .split_events
                 .iter()
                 .any(|event| event.date == "2020-09-01")
         );
-        assert!(!split_only.coverage.complete);
+        check!(!split_only.coverage.complete);
+
+        Ok(())
     }
 
     #[test]
-    fn refuses_adjusted_daily_rows_as_raw_valuation_prices() {
+    fn refuses_adjusted_daily_rows_as_raw_valuation_prices()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let adjusted = payload(
             "twelvedata:time_series",
             r#"{"meta":{"symbol":"AAPL","interval":"1day","currency":"USD","type":"Common Stock"},"values":[{"datetime":"2020-08-28","close":"124.80750"}],"status":"ok"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &adjusted,
             None,
@@ -443,25 +450,27 @@ mod tests {
             "2020-08-28",
             RequestedAdjustment::Adjusted,
             None,
-        )
-        .expect("parse adjusted row");
+        )?;
         let PriceEvidence::Observed(price) = parsed.price else {
-            panic!("raw value should remain observable");
+            return Err(std::io::Error::other("raw value should remain observable").into());
         };
-        assert_eq!(price.close.to_string(), "124.80750");
-        assert!(!price.raw_usd_close_usable);
-        assert_eq!(
+        check_eq!(price.close.to_string(), "124.80750");
+        check!(!price.raw_usd_close_usable);
+        check_eq!(
             price.withheld_reason,
             Some(UnavailableReason::UnsupportedAdjustment)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn rejects_provider_demo_key_as_typed_unavailable() {
+    fn rejects_provider_demo_key_as_typed_unavailable()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let restricted = payload(
             "twelvedata:time_series",
             r#"{"code":403,"message":"The 'demo' API key is only used for initial familiarity.","status":"error"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &restricted,
             None,
@@ -469,24 +478,26 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("provider error is typed unavailable");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::DemoCredentialRestricted)
         );
-        assert_eq!(
+        check_eq!(
             parsed.split_status,
             SplitEvidenceStatus::Unavailable(UnavailableReason::SplitPayloadUnavailable)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn exact_duplicate_close_is_idempotent_but_conflicting_duplicate_is_unavailable() {
+    fn exact_duplicate_close_is_idempotent_but_conflicting_duplicate_is_unavailable()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let duplicate = payload(
             "twelvedata:time_series",
             r#"{"meta":{"symbol":"AAPL","interval":"1day","currency":"USD","type":"Common Stock"},"values":[{"datetime":"2020-08-31","close":"129.04"},{"datetime":"2020-08-31","close":"129.040"}],"status":"ok"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &duplicate,
             None,
@@ -494,14 +505,13 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("deduplicate identical amount");
-        assert!(matches!(parsed.price, PriceEvidence::Observed(_)));
+        )?;
+        check!(matches!(parsed.price, PriceEvidence::Observed(_)));
 
         let conflict = payload(
             "twelvedata:time_series",
             r#"{"meta":{"symbol":"AAPL","interval":"1day","currency":"USD","type":"Common Stock"},"values":[{"datetime":"2020-08-31","close":"129.04"},{"datetime":"2020-08-31","close":"129.05"}],"status":"ok"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &conflict,
             None,
@@ -509,20 +519,22 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("conflict is typed unavailable");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::ConflictingPriceRows)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn invalid_latest_close_does_not_fall_back_to_stale_value() {
+    fn invalid_latest_close_does_not_fall_back_to_stale_value()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let invalid = payload(
             "twelvedata:time_series",
             r#"{"meta":{"symbol":"AAPL","interval":"1day","currency":"USD","type":"Common Stock"},"values":[{"datetime":"2020-08-28","close":"499.23"},{"datetime":"2020-08-31","close":"0"}],"status":"ok"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &invalid,
             None,
@@ -530,20 +542,22 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("invalid latest represented as unavailable");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::InvalidLatestClose)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn rejects_mismatched_symbol_and_split_ratio_inconsistency() {
+    fn rejects_mismatched_symbol_and_split_ratio_inconsistency()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let wrong_symbol = payload(
             "twelvedata:time_series",
             r#"{"meta":{"symbol":"MSFT","interval":"1day","currency":"USD","type":"Common Stock"},"values":[],"status":"ok"}"#,
-        );
+        )?;
         let parsed = parse_market_data(
             &wrong_symbol,
             None,
@@ -551,9 +565,8 @@ mod tests {
             "2020-08-31",
             RequestedAdjustment::Raw,
             None,
-        )
-        .expect("symbol mismatch is typed unavailable");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::SymbolMismatch)
         );
@@ -561,23 +574,25 @@ mod tests {
         let bad_split = payload(
             "twelvedata:splits",
             r#"{"meta":{"symbol":"AAPL"},"splits":[{"date":"2020-08-31","ratio":0.5,"from_factor":4,"to_factor":1}]}"#,
-        );
-        let (events, status, _) = parse_split_rows(&bad_split, "AAPL", "2020-08-31", None)
-            .expect("inconsistent split ratio withheld");
-        assert!(events.is_empty());
-        assert_eq!(
+        )?;
+        let (events, status, _) = parse_split_rows(&bad_split, "AAPL", "2020-08-31", None)?;
+        check!(events.is_empty());
+        check_eq!(
             status,
             SplitEvidenceStatus::Unavailable(UnavailableReason::InvalidSplitRow)
         );
+
+        Ok(())
     }
 
     #[test]
-    fn bad_dates_are_rejected_and_absent_splits_do_not_mean_no_splits() {
+    fn bad_dates_are_rejected_and_absent_splits_do_not_mean_no_splits()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let bad_date = payload(
             "twelvedata:time_series",
             r#"{"meta":{"symbol":"AAPL","interval":"1day","currency":"USD","type":"Common Stock"},"values":[{"datetime":"2020-02-31","close":"1"}],"status":"ok"}"#,
-        );
-        assert!(
+        )?;
+        check!(
             parse_market_data(
                 &bad_date,
                 None,
@@ -592,39 +607,41 @@ mod tests {
         let no_splits = payload(
             "twelvedata:splits",
             r#"{"meta":{"symbol":"AAPL"},"splits":[]}"#,
-        );
-        let (events, status, coverage) =
-            parse_split_rows(&no_splits, "AAPL", "2020-08-31", None).expect("empty split list");
-        assert!(events.is_empty());
-        assert_eq!(status, SplitEvidenceStatus::NoEventsObservedCoverageUnknown);
-        assert!(!coverage.complete);
+        )?;
+        let (events, status, coverage) = parse_split_rows(&no_splits, "AAPL", "2020-08-31", None)?;
+        check!(events.is_empty());
+        check_eq!(status, SplitEvidenceStatus::NoEventsObservedCoverageUnknown);
+        check!(!coverage.complete);
+
+        Ok(())
     }
 
     #[test]
-    fn missing_symbol_and_nonexact_asof_are_not_silently_filled_from_stale_rows() {
+    fn missing_symbol_and_nonexact_asof_are_not_silently_filled_from_stale_rows()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let missing_symbol = payload(
             "twelvedata:time_series",
             r#"{"meta":{"interval":"1day","currency":"USD","type":"Common Stock"},"values":[{"datetime":"2020-08-31","close":"129.04"}],"status":"ok"}"#,
-        );
+        )?;
         let parsed = parse_price(
             &missing_symbol,
             "AAPL",
             "2020-08-31",
             RequestedAdjustment::Raw,
-        )
-        .expect("missing identity is typed unavailable");
-        assert_eq!(
+        )?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::MissingProviderMetadata)
         );
 
-        let prior_day = payload("twelvedata:time_series", RAW);
-        let parsed = parse_price(&prior_day, "AAPL", "2020-08-30", RequestedAdjustment::Raw)
-            .expect("prior trading day is not exact as-of evidence");
-        assert_eq!(
+        let prior_day = payload("twelvedata:time_series", RAW)?;
+        let parsed = parse_price(&prior_day, "AAPL", "2020-08-30", RequestedAdjustment::Raw)?;
+        check_eq!(
             parsed.price,
             PriceEvidence::Unavailable(UnavailableReason::NoExactPriceForAsOf)
         );
+
+        Ok(())
     }
 
     #[test]
@@ -647,17 +664,19 @@ mod tests {
     }
 
     #[test]
-    fn invalid_split_rows_are_not_promoted_to_events() {
+    fn invalid_split_rows_are_not_promoted_to_events()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let payload = payload(
             "twelvedata:splits",
             r#"{"meta":{"symbol":"AAPL"},"splits":[{"date":"2020-08-31","ratio":0.25,"from_factor":4,"to_factor":0}]}"#,
-        );
-        let (events, status, _) =
-            parse_split_rows(&payload, "AAPL", "2020-08-31", None).expect("invalid ratio is typed");
-        assert!(events.is_empty());
-        assert_eq!(
+        )?;
+        let (events, status, _) = parse_split_rows(&payload, "AAPL", "2020-08-31", None)?;
+        check!(events.is_empty());
+        check_eq!(
             status,
             SplitEvidenceStatus::Unavailable(UnavailableReason::InvalidSplitRow)
         );
+
+        Ok(())
     }
 }

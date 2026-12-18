@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::collections::BTreeMap;
 
 use sha2::{Digest, Sha256};
@@ -204,8 +209,9 @@ fn extraction_is_deterministic_and_empty_is_reported() {
 }
 
 #[test]
-fn extraction_requires_body_text_and_bounds_reported_line_range() {
-    assert!(
+fn extraction_requires_body_text_and_bounds_reported_line_range()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    check!(
         extract_sections(
             "# Risk Factors\n# Properties\nOffice space.\n",
             &["risk"],
@@ -219,14 +225,40 @@ fn extraction_requires_body_text_and_bounds_reported_line_range() {
         &["risk"],
         20,
     );
-    assert!(sections.is_ok());
+    check!(sections.is_ok());
     if let Ok(sections) = sections {
-        assert_eq!(sections.len(), 1);
-        assert_eq!(sections[0].start_line, 1);
-        assert_eq!(sections[0].end_line, 2);
-        assert!(sections[0].text.contains("body"));
-        assert!(!sections[0].text.contains("more body"));
+        check_eq!(sections.len(), 1);
+        check_eq!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .start_line,
+            1
+        );
+        check_eq!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .end_line,
+            2
+        );
+        check!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .text
+                .contains("body")
+        );
+        check!(
+            !sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .text
+                .contains("more body")
+        );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -255,7 +287,8 @@ fn styled_edgar_heading_is_found_but_table_of_contents_link_is_skipped() {
 }
 
 #[test]
-fn oversized_inline_xbrl_relationship_is_ignored_with_exact_source_provenance() {
+fn oversized_inline_xbrl_relationship_is_ignored_with_exact_source_provenance()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     let value = "r".repeat(17_000);
     let relationship = format!(
         "<ix:relationship arcrole=\"{value} > </ix:resources></ix:header> Risk Factors fake hidden quote\" />"
@@ -268,25 +301,37 @@ fn oversized_inline_xbrl_relationship_is_ignored_with_exact_source_provenance() 
     let terms = ["risk", "competition", "adversity"];
     let extracted = extract_html_sections(&html, &terms, 4096);
     let control = extract_html_sections(&clean_control, &terms, 4096);
-    assert!(extracted.is_ok(), "{extracted:?}");
-    assert!(control.is_ok(), "{control:?}");
-    let Some(sections) = extracted.ok() else {
-        return;
-    };
-    let Some(control_sections) = control.ok() else {
-        return;
-    };
-    assert_eq!(sections, control_sections);
-    assert_eq!(sections.len(), 1);
-    assert!(sections[0].text.contains("Visible report body"));
-    assert!(!sections[0].text.contains("Hidden header quote"));
-    assert!(!sections[0].text.contains("fake hidden quote"));
+    check!(extracted.is_ok(), "{extracted:?}");
+    check!(control.is_ok(), "{control:?}");
+    let sections = extracted?;
+    let control_sections = control?;
+    check_eq!(sections, control_sections);
+    check_eq!(sections.len(), 1);
+    check!(
+        sections
+            .first()
+            .ok_or_else(|| std::io::Error::other("missing sections"))?
+            .text
+            .contains("Visible report body")
+    );
+    check!(
+        !sections
+            .first()
+            .ok_or_else(|| std::io::Error::other("missing sections"))?
+            .text
+            .contains("Hidden header quote")
+    );
+    check!(
+        !sections
+            .first()
+            .ok_or_else(|| std::io::Error::other("missing sections"))?
+            .text
+            .contains("fake hidden quote")
+    );
 
     let registry = QuestionRegistry::load(std::path::Path::new("questions.toml"));
-    assert!(registry.is_ok());
-    let Some(registry) = registry.ok() else {
-        return;
-    };
+    check!(registry.is_ok());
+    let registry = registry?;
     let annual = html.into_bytes();
     let mut digest = Sha256::new();
     digest.update(&annual);
@@ -311,13 +356,11 @@ fn oversized_inline_xbrl_relationship_is_ignored_with_exact_source_provenance() 
             current_extraction: false,
         },
     );
-    assert!(assembled.is_ok(), "{assembled:?}");
-    let Some(pack) = assembled.ok() else {
-        return;
-    };
-    assert_eq!(pack.filing_id, filing_id);
-    assert_eq!(pack.filing_hash, hash);
-    assert!(pack.sections.iter().any(|section| {
+    check!(assembled.is_ok(), "{assembled:?}");
+    let pack = assembled?;
+    check_eq!(pack.filing_id, filing_id);
+    check_eq!(pack.filing_hash, hash);
+    check!(pack.sections.iter().any(|section| {
         section.source == "annual_report"
             && section.source_reference == filing_id
             && section.text.contains("Visible report body")
@@ -328,10 +371,12 @@ fn oversized_inline_xbrl_relationship_is_ignored_with_exact_source_provenance() 
         .iter()
         .map(|section| section.text.len())
         .fold(0usize, usize::saturating_add);
-    assert!(excerpt_bytes <= 4096);
-    assert!(pack.source_refs.iter().any(|source| {
+    check!(excerpt_bytes <= 4096);
+    check!(pack.source_refs.iter().any(|source| {
         source.kind == "annual_report" && source.reference == filing_id && source.hash == hash
     }));
+
+    Ok(())
 }
 
 #[test]
@@ -461,14 +506,23 @@ fn inline_xbrl_relationship_cap_is_contextual_self_closing_and_bounded() {
 }
 
 #[test]
-fn short_unclosed_comments_keep_legacy_extraction_behavior() {
+fn short_unclosed_comments_keep_legacy_extraction_behavior()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     let malformed = "<h2>Risk Factors</h2><p>Visible report body.</p><!-- unmatched comment";
     let result = extract_html_sections(malformed, &["risk"], 4096);
-    assert!(result.is_ok(), "{result:?}");
+    check!(result.is_ok(), "{result:?}");
     if let Ok(sections) = result {
-        assert_eq!(sections.len(), 1);
-        assert!(sections[0].text.contains("Visible report body"));
+        check_eq!(sections.len(), 1);
+        check!(
+            sections
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing sections"))?
+                .text
+                .contains("Visible report body")
+        );
     }
+
+    Ok(())
 }
 
 #[test]
@@ -699,17 +753,17 @@ fn fabricated_quote_cannot_support_a_filter_failure() {
             } else {
                 "The pack supports this assessment.".into()
             },
-            assessment: if q.filter == 1 && q.owner == false {
+            assessment: if q.filter == 1 && !q.owner {
                 Assessment::Unfavorable
             } else {
                 Assessment::Unknown
             },
-            quote: if q.filter == 1 && q.owner == false {
+            quote: if q.filter == 1 && !q.owner {
                 "fabricated passage".into()
             } else {
                 String::new()
             },
-            location: if q.filter == 1 && q.owner == false {
+            location: if q.filter == 1 && !q.owner {
                 "section:0:2".into()
             } else {
                 String::new()
@@ -729,7 +783,7 @@ fn fabricated_quote_cannot_support_a_filter_failure() {
             fail_basis: if filter == 1 {
                 pack.questions
                     .iter()
-                    .find(|q| q.filter == 1 && q.owner == false)
+                    .find(|q| q.filter == 1 && !q.owner)
                     .map(|q| vec![q.id.clone()])
                     .unwrap_or_default()
             } else {
@@ -985,7 +1039,7 @@ fn light_pack_result(annual: &[u8], proxy: &[u8]) -> screener::error::Result<Evi
 fn light_pack_needs_a_business_description_from_the_annual_report() {
     let annual = format!("<h2>Business</h2><p>{LONG_BUSINESS_DESCRIPTION}</p>");
     let proxy =
-        "<h2>Executive Compensation</h2><p>".to_owned() + &LONG_BUSINESS_DESCRIPTION + "</p>";
+        "<h2>Executive Compensation</h2><p>".to_owned() + LONG_BUSINESS_DESCRIPTION + "</p>";
     let assembled = light_pack_result(annual.as_bytes(), proxy.as_bytes());
     assert!(assembled.is_ok(), "{assembled:?}");
     let Some(pack) = assembled.ok() else {

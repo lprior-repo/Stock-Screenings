@@ -1207,14 +1207,13 @@ mod proptests {
                 fcf_yield_hurdle: Some(hurdle),
             });
             let price_ok = if price_micro >= 0 && iv_micro > 0 {
-                Some(i128::from(price_micro) * 4 <= i128::from(iv_micro) * 3)
+                Some(i128::from(price_micro).saturating_mul(4) <= i128::from(iv_micro).saturating_mul(3))
             } else {
                 None
             };
-            let epv_ok = epv_cash.map(|cash| {
-                let stressed_cash = Decimal::from(cash) * Decimal::new(75, 2);
-                stressed_cash / Decimal::from(mcap) >= hurdle
-            });
+            let epv_ok = epv_cash.map(|cash| Decimal::from(cash).checked_mul(Decimal::new(75,2))
+                .and_then(|v|v.checked_div(Decimal::from(mcap))).map(|v|v>=hurdle)
+                .ok_or_else(||proptest::test_runner::TestCaseError::fail("invalid stress fixture"))).transpose()?;
             let expected = match (price_ok, epv_ok) {
                 (Some(true), _) | (_, Some(true)) => StressTestOutcome::Passed,
                 (Some(false), _) | (_, Some(false)) => StressTestOutcome::Failed,

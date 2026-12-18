@@ -604,17 +604,17 @@ mod tests {
         }
         let bytes = package.finish()?.into_inner();
         let mut names = BTreeSet::from(["p.htm".into(), "ex.htm".into()]);
-        assert_eq!(
+        check_eq!(
             same_submission(&bytes, "a", &names, b"primary\nexhibit"),
             Some(true)
         );
-        assert_eq!(
+        check_eq!(
             same_submission(&bytes, "a", &names, b"primary\nchanged"),
             Some(false)
         );
-        assert_eq!(same_submission(b"invalid", "a", &names, b""), None);
+        check_eq!(same_submission(b"invalid", "a", &names, b""), None);
         names.remove("ex.htm");
-        assert_eq!(
+        check_eq!(
             same_submission(&bytes, "a", &names, b"primary\nexhibit"),
             Some(false)
         );

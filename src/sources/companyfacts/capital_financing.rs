@@ -385,7 +385,7 @@ mod tests {
                 reported_lease_total(document, END, "USD").map(|row| row.amount)
             })
         };
-        assert_eq!(result(table)?, Some(Some(Decimal::from(172_392_000))));
+        check_eq!(result(table)?, Some(Some(Decimal::from(172_392_000))));
         let restricted = table.replace(
             "Total lease liabilities",
             "Total operating lease liabilities",
@@ -395,7 +395,7 @@ mod tests {
             r#"{table}<ix:nonFraction name="us-gaap:FinanceLeaseLiabilityCurrent" id="financing" contextRef="balance" unitRef="usd">1</ix:nonFraction>"#
         );
         for invalid in [&restricted, &wrong_date, &finance] {
-            assert_eq!(result(invalid)?, Some(None));
+            check_eq!(result(invalid)?, Some(None));
         }
         Ok(())
     }
@@ -422,7 +422,7 @@ mod tests {
                 })
             })
         };
-        assert_eq!(
+        check_eq!(
             result(html.clone())?,
             Some(Some((
                 Decimal::from(5_005_000_000_u64),
@@ -436,7 +436,7 @@ mod tests {
             html.replace(">70973<", ">70974<"),
             html.replace(">123<", ">321<"),
         ] {
-            assert_eq!(result(invalid)?, Some(None));
+            check_eq!(result(invalid)?, Some(None));
         }
         Ok(())
     }
@@ -448,13 +448,13 @@ mod tests {
                 no_short_term_debt(document, END).is_some()
             })
         };
-        assert_eq!(
+        check_eq!(
             check(
                 "There were <span>no</span> short-term debt balances as of <span>August 31, 2026</span>."
             )?,
             Some(true)
         );
-        assert_eq!(
+        check_eq!(
             check("There were no short-term debt balances as of August 31, 2026.")?,
             Some(true)
         );
@@ -462,7 +462,7 @@ mod tests {
             "There were no short-term debt balances as of August 31, 2025.",
             "There were no short-term debt balances as of August 31, 2026, under one facility.",
         ] {
-            assert_eq!(check(restricted)?, Some(false));
+            check_eq!(check(restricted)?, Some(false));
         }
         Ok(())
     }
@@ -481,7 +481,7 @@ mod tests {
                     .map(|(now, later, total)| (now.amount, later.amount, total.amount))
             })
         };
-        assert_eq!(
+        check_eq!(
             result(table)?,
             Some(Some((
                 Decimal::from(1_400_000),
@@ -495,7 +495,7 @@ mod tests {
             table.replace(">8.9<", ">9.1<"),
             table.replace(r#"contextRef="balance""#, r#"contextRef="different""#),
         ] {
-            assert_eq!(result(&invalid)?, Some(None));
+            check_eq!(result(&invalid)?, Some(None));
         }
         Ok(())
     }
@@ -516,12 +516,12 @@ mod tests {
             })
         };
         for body in [borrowing, revolver] {
-            assert_eq!(checks(body)?, Some(true));
-            assert_eq!(
+            check_eq!(checks(body)?, Some(true));
+            check_eq!(
                 checks(&body.replace("August 31, 2026", "August 30, 2026"))?,
                 Some(false)
             );
-            assert_eq!(
+            check_eq!(
                 checks(&body.replace("there were no", "there were"))?,
                 Some(false)
             );

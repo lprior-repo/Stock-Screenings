@@ -204,8 +204,8 @@ mod tests {
         );
         let right = assemble("T", CIK, "cik:0000001234", vec![earlier, later]);
         let forms: Vec<&str> = left.filings.iter().map(|f| f.meta.form.as_str()).collect();
-        assert_eq!(forms, vec!["10-K", "10-Q"]);
-        assert_eq!(render_json(&left)?, render_json(&right)?);
+        check_eq!(forms, vec!["10-K", "10-Q"]);
+        check_eq!(render_json(&left)?, render_json(&right)?);
         Ok(())
     }
 

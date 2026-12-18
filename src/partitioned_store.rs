@@ -2337,8 +2337,8 @@ mod tests {
 
     #[test]
     fn merkle_tree_empty_single_and_odd_counts_are_deterministic() -> Result<()> {
-        assert_eq!(compute_merkle_root(&[]), sha256(b"empty:v1"));
-        assert_eq!(try_compute_merkle_root(&[])?, sha256(b"empty:v1"));
+        check_eq!(compute_merkle_root(&[]), sha256(b"empty:v1"));
+        check_eq!(try_compute_merkle_root(&[])?, sha256(b"empty:v1"));
         let g = sha256(b"macro");
         let leaf = |id: &str, cik: Option<&str>, i: &str, m: &str| {
             let (ih, mh) = (sha256(i.as_bytes()), sha256(m.as_bytes()));
@@ -2356,7 +2356,7 @@ mod tests {
             leaf("b", None, "i2", "m2"),
             leaf("c", Some("0003"), "i3", "m3"),
         );
-        assert_eq!(compute_merkle_root(std::slice::from_ref(&l1)), l1.leaf_hash);
+        check_eq!(compute_merkle_root(std::slice::from_ref(&l1)), l1.leaf_hash);
 
         let mut h_pair = Sha256::new();
         h_pair.update(b"node:v1:");
@@ -2369,11 +2369,11 @@ mod tests {
         h_root.update(left_parent.as_bytes());
         h_root.update(l3.leaf_hash.as_bytes());
         let expected_root = format!("{:x}", h_root.finalize());
-        assert_eq!(
+        check_eq!(
             compute_merkle_root(&[l1.clone(), l2.clone(), l3.clone()]),
             expected_root
         );
-        assert_eq!(try_compute_merkle_root(&[l1, l2, l3])?, expected_root);
+        check_eq!(try_compute_merkle_root(&[l1, l2, l3])?, expected_root);
         Ok(())
     }
 
@@ -2383,38 +2383,38 @@ mod tests {
         let mut store = PartitionedStore::open(dir.path())?;
         let snapshot = make_multi_issuer_snapshot();
         let snapshot_id = store.publish_snapshot(&snapshot)?;
-        assert_eq!(store.publish_snapshot(&snapshot)?, snapshot_id);
+        check_eq!(store.publish_snapshot(&snapshot)?, snapshot_id);
 
         let manifest_len = fs::metadata(store.root().join("manifests").join(&snapshot_id))?.len();
         let full_len = u64::try_from(serde_json::to_vec(&snapshot)?.len())
             .map_err(|_| Error::Limit("len".into()))?;
-        assert!(manifest_len < full_len);
+        check!(manifest_len < full_len);
 
         let report = store.verify_all(&snapshot_id)?;
-        assert_eq!(report.issuer_count, 3);
-        assert_eq!(report.verified_issuer_objects, 3);
-        assert_eq!(report.verified_market_objects, 3);
+        check_eq!(report.issuer_count, 3);
+        check_eq!(report.verified_issuer_objects, 3);
+        check_eq!(report.verified_market_objects, 3);
 
         let (brk_issuer, brk_market) = store.load_issuer_bundle(&snapshot_id, "cik:0001067983")?;
-        assert_eq!(brk_issuer.issuer.name, "Berkshire Hathaway");
-        assert_eq!(brk_market.securities.len(), 2);
-        assert_eq!(brk_market.payloads.len(), 1);
+        check_eq!(brk_issuer.issuer.name, "Berkshire Hathaway");
+        check_eq!(brk_market.securities.len(), 2);
+        check_eq!(brk_market.payloads.len(), 1);
 
         let by_cik = store.load_by_cik(&snapshot_id, "0000320193")?;
-        assert!(by_cik.is_some());
+        check!(by_cik.is_some());
         if let Some((aapl_issuer, aapl_market)) = by_cik {
-            assert_eq!(aapl_issuer.issuer.id, "cik:0000320193");
-            assert_eq!(aapl_market.gaps.len(), 1);
+            check_eq!(aapl_issuer.issuer.id, "cik:0000320193");
+            check_eq!(aapl_market.gaps.len(), 1);
         }
-        assert!(store.load_by_cik(&snapshot_id, "9999999999")?.is_none());
+        check!(store.load_by_cik(&snapshot_id, "9999999999")?.is_none());
 
         let materialized = store.materialize_snapshot(&snapshot_id)?;
-        assert_eq!(materialized.issuers.len(), 3);
-        assert_eq!(materialized.securities.len(), 4);
-        assert_eq!(materialized.payloads.len(), snapshot.payloads.len());
-        assert_eq!(materialized.attempts.len(), snapshot.attempts.len());
-        assert_eq!(materialized.gaps.len(), snapshot.gaps.len());
-        assert_eq!(materialized.macro_series, snapshot.macro_series);
+        check_eq!(materialized.issuers.len(), 3);
+        check_eq!(materialized.securities.len(), 4);
+        check_eq!(materialized.payloads.len(), snapshot.payloads.len());
+        check_eq!(materialized.attempts.len(), snapshot.attempts.len());
+        check_eq!(materialized.gaps.len(), snapshot.gaps.len());
+        check_eq!(materialized.macro_series, snapshot.macro_series);
         Ok(())
     }
 
@@ -2436,14 +2436,14 @@ mod tests {
 
         let derived_id =
             store.publish_issuer_supplement(&parent_id, vec![aapl_part], "2026-12-01T19:00:00Z")?;
-        assert_ne!(derived_id, parent_id);
+        check_ne!(derived_id, parent_id);
         let derived_manifest = store.load_manifest(&derived_id)?;
-        assert_eq!(
+        check_eq!(
             derived_manifest.derived_from_snapshot.as_deref(),
             Some(parent_id.as_str())
         );
-        assert_eq!(derived_manifest.macro_hash, parent_manifest.macro_hash);
-        assert_ne!(derived_manifest.merkle_root, parent_manifest.merkle_root);
+        check_eq!(derived_manifest.macro_hash, parent_manifest.macro_hash);
+        check_ne!(derived_manifest.merkle_root, parent_manifest.merkle_root);
 
         fn find_leaf<'a>(
             m: &'a PartitionedSnapshotManifest,
@@ -2458,28 +2458,28 @@ mod tests {
             find_leaf(&parent_manifest, "cik:0000320193")?,
             find_leaf(&derived_manifest, "cik:0000320193")?,
         );
-        assert_ne!(da.issuer_hash, pa.issuer_hash);
-        assert_eq!(da.market_hash, pa.market_hash);
-        assert_ne!(da.leaf_hash, pa.leaf_hash);
+        check_ne!(da.issuer_hash, pa.issuer_hash);
+        check_eq!(da.market_hash, pa.market_hash);
+        check_ne!(da.leaf_hash, pa.leaf_hash);
         for untouched in ["cik:0000789019", "cik:0001067983"] {
-            assert_eq!(
+            check_eq!(
                 find_leaf(&parent_manifest, untouched)?,
                 find_leaf(&derived_manifest, untouched)?
             );
         }
-        assert_eq!(store.verify_all(&derived_id)?.issuer_count, 3);
+        check_eq!(store.verify_all(&derived_id)?.issuer_count, 3);
 
         let mut survivors = BTreeSet::new();
         survivors.insert("cik:0000320193".to_string());
         survivors.insert("cik:0001067983".to_string());
         let subset = store.materialize_subset(&derived_id, &survivors)?;
-        assert_eq!(subset.issuers.len(), 2);
-        assert_eq!(subset.securities.len(), 3);
-        assert!(subset.issuers.iter().all(|i| i.id != "cik:0000789019"));
-        assert_eq!(subset.macro_series.len(), 1);
+        check_eq!(subset.issuers.len(), 2);
+        check_eq!(subset.securities.len(), 3);
+        check!(subset.issuers.iter().all(|i| i.id != "cik:0000789019"));
+        check_eq!(subset.macro_series.len(), 1);
 
         survivors.insert("cik:missing".to_string());
-        assert!(matches!(
+        check!(matches!(
             store.materialize_subset(&derived_id, &survivors),
             Err(Error::NotFound(_))
         ));
@@ -2499,30 +2499,42 @@ mod tests {
             .ok_or_else(|| Error::NotFound("first leaf".into()))?;
         let issuer_path = store.root().join("issuers").join(&first_leaf.issuer_hash);
         let mut perms = fs::metadata(&issuer_path)?.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            perms.set_mode(perms.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
         perms.set_readonly(false);
         fs::set_permissions(&issuer_path, perms)?;
         let mut tampered = fs::read(&issuer_path)?;
         tampered.push(b' ');
         fs::write(&issuer_path, &tampered)?;
 
-        assert!(matches!(
+        check!(matches!(
             store.load_issuer_bundle(&snapshot_id, &first_leaf.issuer_id),
             Err(Error::Integrity(_))
         ));
-        assert!(matches!(
+        check!(matches!(
             store.verify_all(&snapshot_id),
             Err(Error::Integrity(_))
         ));
 
         let manifest_path = store.root().join("manifests").join(&snapshot_id);
         let mut m_perms = fs::metadata(&manifest_path)?.permissions();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            m_perms.set_mode(m_perms.mode() | 0o200);
+        }
+        #[cfg(not(unix))]
         m_perms.set_readonly(false);
         fs::set_permissions(&manifest_path, m_perms)?;
         let mut tampered_manifest = manifest.clone();
         tampered_manifest.merkle_root = sha256(b"forged-root");
         let forged_bytes = serde_json::to_vec(&tampered_manifest)?;
         fs::write(&manifest_path, &forged_bytes)?;
-        assert!(matches!(
+        check!(matches!(
             store.load_manifest(&snapshot_id),
             Err(Error::Integrity(_))
         ));
@@ -2532,7 +2544,7 @@ mod tests {
             store.root().join("manifests").join(&forged_id),
             &forged_bytes,
         )?;
-        assert!(matches!(
+        check!(matches!(
             store.load_manifest(&forged_id),
             Err(Error::Integrity(_))
         ));
@@ -2550,7 +2562,7 @@ mod tests {
                 observations: vec![],
             });
         }
-        assert!(matches!(
+        check!(matches!(
             validate_snapshot_header(&snapshot),
             Err(Error::Limit(_))
         ));
@@ -2612,9 +2624,9 @@ mod tests {
                 gaps: vec![],
             },
         );
-        assert!(matches!(overflow_res, Err(Error::Limit(_))));
-        assert_eq!(acc.securities.len(), MAX_PARTITIONED_SECURITIES);
-        assert_eq!(acc.issuers.len(), 1);
+        check!(matches!(overflow_res, Err(Error::Limit(_))));
+        check_eq!(acc.securities.len(), MAX_PARTITIONED_SECURITIES);
+        check_eq!(acc.issuers.len(), 1);
         Ok(())
     }
 }

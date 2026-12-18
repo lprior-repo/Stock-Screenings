@@ -119,18 +119,18 @@ mod tests {
         };
         let a = raw.put(b"one")?;
         let b = zipped.put(b"two")?;
-        assert_eq!(a, zipped.put(b"one")?);
-        assert_eq!(b, raw.put(b"two")?);
-        assert_eq!(zipped.load(&a)?, b"one");
-        assert_eq!(raw.load(&b)?, b"two");
-        assert!(raw.read(&b, 2).is_err());
-        assert!(raw.load("../bad").is_err());
+        check_eq!(a, zipped.put(b"one")?);
+        check_eq!(b, raw.put(b"two")?);
+        check_eq!(zipped.load(&a)?, b"one");
+        check_eq!(raw.load(&b)?, b"two");
+        check!(raw.read(&b, 2).is_err());
+        check!(raw.load("../bad").is_err());
         let path = tmp.path().join(&b).with_extension("gz");
         let mut f = File::options().append(true).open(&path)?;
         f.write_all(b"trailing garbage")?;
         drop(f);
-        assert!(raw.load(&b).is_err());
-        assert!(zipped.put(b"two").is_err());
+        check!(raw.load(&b).is_err());
+        check!(zipped.put(b"two").is_err());
         Ok(())
     }
     #[test]
@@ -142,9 +142,9 @@ mod tests {
         };
         let h = store.put(b"original")?;
         fs::write(store.dir.join(&h), b"original")?;
-        assert!(store.load(&h).is_err());
+        check!(store.load(&h).is_err());
         #[cfg(target_os = "linux")]
-        assert!(store.check_space(u64::MAX).is_err());
+        check!(store.check_space(u64::MAX).is_err());
         Ok(())
     }
 }

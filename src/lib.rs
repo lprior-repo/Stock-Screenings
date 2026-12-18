@@ -1,6 +1,11 @@
 #![forbid(unsafe_code)]
 #![deny(unused_must_use)]
 
+#[cfg(test)]
+#[macro_use]
+#[path = "../tests/support/checks.rs"]
+mod test_checks;
+
 pub mod archive;
 pub mod calendar;
 pub mod calendar_source;

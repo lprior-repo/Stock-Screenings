@@ -113,7 +113,7 @@ mod tests {
             let notes = documents
                 .get(&filing.accession)
                 .and_then(|document| DatedNoteRows::extract(document, "2026-09-30", "USD"));
-            assert_eq!(
+            check_eq!(
                 notes
                     .as_ref()
                     .and_then(|notes| notes.unique(&["LongTermDebt"], &["total debt"]))

@@ -2495,24 +2495,24 @@ mod tests {
             seen.insert(name.to_owned(), bytes.to_vec());
             Ok(())
         })?;
-        assert_eq!(count, 5);
-        assert_eq!(
+        check_eq!(count, 5);
+        check_eq!(
             seen.get("store.txt").map(Vec::as_slice),
             Some(b"plain store".as_slice())
         );
-        assert_eq!(
+        check_eq!(
             seen.get("deflate.txt").map(Vec::as_slice),
             Some(b"deflate known repeated repeated".as_slice())
         );
-        assert_eq!(
+        check_eq!(
             seen.get("dd_sig.json").map(Vec::as_slice),
             Some(br#"{"dd":"sig"}"#.as_slice())
         );
-        assert_eq!(
+        check_eq!(
             seen.get("dd_nosig.json").map(Vec::as_slice),
             Some(br#"{"dd":"nosig"}"#.as_slice())
         );
-        assert_eq!(
+        check_eq!(
             seen.get("zip64.txt").map(Vec::as_slice),
             Some(b"zip64 payload".as_slice())
         );
@@ -2525,7 +2525,7 @@ mod tests {
             override_crc: Some(0xdead_beef),
             ..ZipSpec::new("bad.json", b"corrupt", EntryMode::DeflateKnown)
         }])?;
-        assert!(matches!(
+        check!(matches!(
             stream_zip_members(Cursor::new(&bad_crc), |_, _| Ok(())),
             Err(Error::Integrity(_))
         ));
@@ -2538,7 +2538,7 @@ mod tests {
         ] {
             let bad_path =
                 build_synthetic_zip(&[ZipSpec::new(bad_name, b"x", EntryMode::StoreKnown)])?;
-            assert!(matches!(
+            check!(matches!(
                 stream_zip_members(Cursor::new(&bad_path), |_, _| Ok(())),
                 Err(Error::Integrity(_))
             ));
@@ -2547,7 +2547,7 @@ mod tests {
             extra_flags: ZIP_FLAG_ENCRYPTED,
             ..ZipSpec::new("enc.json", b"secret", EntryMode::StoreKnown)
         }])?;
-        assert!(matches!(
+        check!(matches!(
             stream_zip_members(Cursor::new(&encrypted), |_, _| Ok(())),
             Err(Error::Integrity(_))
         ));
@@ -2556,7 +2556,7 @@ mod tests {
             &[b'A'; 4096],
             EntryMode::DeflateDescriptorWithSig,
         )])?;
-        assert!(matches!(
+        check!(matches!(
             stream_zip_members_with_limit(Cursor::new(&bomb_zip), 1024, |_, _| Ok(())),
             Err(Error::Limit(_))
         ));
@@ -2637,7 +2637,7 @@ mod tests {
             "2026-12-10T00:00:00Z",
             SEC_BULK_SUBMISSIONS_URL,
         )?;
-        assert_eq!(
+        check_eq!(
             (
                 sub_stats.issuers_processed,
                 sub_stats.filings_upserted,
@@ -2650,53 +2650,53 @@ mod tests {
             "2026-12-10T01:00:00Z",
             SEC_BULK_COMPANYFACTS_URL,
         )?;
-        assert_eq!(
+        check_eq!(
             (fact_stats.issuers_processed, fact_stats.facts_upserted),
             (1, 2)
         );
-        assert_eq!(store.issuer_count()?, 1);
+        check_eq!(store.issuer_count()?, 1);
 
         let issuer = store
             .issuer("1")?
             .ok_or_else(|| Error::NotFound("issuer".into()))?;
-        assert_eq!(issuer.cik, "0000000001");
-        assert_eq!(issuer.sic.as_deref(), Some("3571"));
-        assert!(issuer.submissions_sha256.is_some() && issuer.facts_sha256.is_some());
+        check_eq!(issuer.cik, "0000000001");
+        check_eq!(issuer.sic.as_deref(), Some("3571"));
+        check!(issuer.submissions_sha256.is_some() && issuer.facts_sha256.is_some());
 
         let filings = store.filings_for_cik("0000000001")?;
-        assert_eq!(filings.len(), 8);
-        assert!(
+        check_eq!(filings.len(), 8);
+        check!(
             filings
                 .iter()
                 .any(|f| f.form == "10-K/A" && f.amended_annual)
         );
-        assert!(filings.iter().any(|f| f.form == "8-K/A" && f.non_reliance));
-        assert!(filings.iter().any(|f| f.form == "8-K" && !f.non_reliance));
-        assert!(filings.iter().any(|f| f.form == "10-12B"));
-        assert!(
+        check!(filings.iter().any(|f| f.form == "8-K/A" && f.non_reliance));
+        check!(filings.iter().any(|f| f.form == "8-K" && !f.non_reliance));
+        check!(filings.iter().any(|f| f.form == "10-12B"));
+        check!(
             !filings
                 .iter()
                 .any(|f| f.primary_document == "k8_701.htm" || f.form == "4")
         );
-        assert_eq!(
+        check_eq!(
             store
                 .facts_for_cik("0000000001", "Revenues")?
                 .first()
                 .map(|r| r.val.as_str()),
             Some("1250000000.5")
         );
-        assert_eq!(
+        check_eq!(
             store
                 .facts_for_cik("0000000001", "EntityCommonStockSharesOutstanding")?
                 .first()
                 .map(|r| r.taxonomy.as_str()),
             Some("dei")
         );
-        assert_eq!(
+        check_eq!(
             store.watermark(BulkFeed::Submissions)?.map(|w| w.last_date),
             Some("2026-12-09".into())
         );
-        assert_eq!(
+        check_eq!(
             store
                 .watermark(BulkFeed::CompanyFacts)?
                 .map(|w| w.last_date),
@@ -2710,7 +2710,7 @@ mod tests {
                 "accn": "0000000001-26-000011", "fy": 2025, "fp": "FY", "form": "10-K/A", "filed": "2026-02-20"
             }] } } } }
         }))?;
-        assert_eq!(
+        check_eq!(
             store.upsert_companyfacts_json(
                 "0000000001",
                 &refreshed_facts,
@@ -2718,7 +2718,7 @@ mod tests {
             )?,
             1
         );
-        assert_eq!(
+        check_eq!(
             store
                 .facts_for_cik("0000000001", "Revenues")?
                 .first()
@@ -2732,12 +2732,12 @@ mod tests {
             archive_sha256: None,
             updated_at: "2026-12-10T03:00:00Z",
         })?;
-        assert_eq!(
+        check_eq!(
             store.watermark(BulkFeed::Submissions)?.map(|w| w.last_date),
             Some("2026-12-10".into())
         );
-        assert_eq!(BulkFeed::Submissions.as_str(), "submissions");
-        assert_eq!(BulkFeed::CompanyFacts.as_str(), "companyfacts");
+        check_eq!(BulkFeed::Submissions.as_str(), "submissions");
+        check_eq!(BulkFeed::CompanyFacts.as_str(), "companyfacts");
         Ok(())
     }
 
@@ -2779,12 +2779,12 @@ mod tests {
             "2026-12-10T01:00:00Z",
             SEC_BULK_SUBMISSIONS_URL,
         );
-        assert!(matches!(result, Err(Error::Integrity(_))));
-        assert_eq!(
+        check!(matches!(result, Err(Error::Integrity(_))));
+        check_eq!(
             store.issuer("1")?.map(|issuer| issuer.entity_name),
             Some("Newer Name Corp.".into())
         );
-        assert_eq!(
+        check_eq!(
             store.watermark(BulkFeed::Submissions)?.map(|w| w.last_date),
             Some("2026-12-09".into())
         );
@@ -2800,33 +2800,33 @@ mod tests {
         );
         let downloaded = stream_reader_to_file(Cursor::new(data), &dest, 1024)?;
         let expected_len = u64::try_from(data.len()).map_err(|_| Error::Limit("len".into()))?;
-        assert_eq!(downloaded.bytes, expected_len);
-        assert_eq!(downloaded.sha256, sha256(data));
-        assert_eq!(fs::read(&dest)?, data);
-        assert_eq!(sha256_file(&dest)?, sha256(data));
+        check_eq!(downloaded.bytes, expected_len);
+        check_eq!(downloaded.sha256, sha256(data));
+        check_eq!(fs::read(&dest)?, data);
+        check_eq!(sha256_file(&dest)?, sha256(data));
         let too_big = dir.path().join("too_big.zip");
-        assert!(matches!(
+        check!(matches!(
             stream_reader_to_file(Cursor::new(data), &too_big, 8),
             Err(Error::Limit(_))
         ));
-        assert!(!too_big.exists());
+        check!(!too_big.exists());
         Ok(())
     }
 
     #[test]
     fn daily_index_endpoint_request_and_parse_filter_by_watermark() -> Result<()> {
-        assert_eq!(
+        check_eq!(
             daily_index_endpoint("2026-12-09", DailyIndexFeed::Master)?,
             "Archives/edgar/daily-index/2026/QTR4/master.20261209.idx"
         );
-        assert_eq!(
+        check_eq!(
             daily_index_endpoint("2026-01-15", DailyIndexFeed::Xbrl)?,
             "Archives/edgar/daily-index/2026/QTR1/xbrl.20260115.idx"
         );
         let req = daily_index_request("2026-07-02", DailyIndexFeed::Master)?;
-        assert_eq!(req.dataset, Dataset::SecDailyIndex);
-        assert!(req.service == Service::Sec);
-        assert_eq!(
+        check_eq!(req.dataset, Dataset::SecDailyIndex);
+        check!(req.service == Service::Sec);
+        check_eq!(
             req.endpoint,
             "Archives/edgar/daily-index/2026/QTR3/master.20260702.idx"
         );
@@ -2844,20 +2844,20 @@ CIK|Company Name|Form Type|Date Filed|Filename
 1067983|BERKSHIRE HATHAWAY|8-K/A|2026-12-10|edgar/data/1067983/g.txt
 ";
         let delta = parse_daily_index(idx, "2026-12-09", Some("2026-12-08"), "2026-12-09")?;
-        assert_eq!(delta.total_rows, 7);
-        assert_eq!(delta.affected_ciks.len(), 3);
-        assert_eq!(
+        check_eq!(delta.total_rows, 7);
+        check_eq!(delta.affected_ciks.len(), 3);
+        check_eq!(
             delta.affected_ciks.get("0000320193"),
             Some(&BTreeSet::from([DeltaTrigger::Annual]))
         );
-        assert_eq!(
+        check_eq!(
             delta.affected_ciks.get("0000789019"),
             Some(&BTreeSet::from([
                 DeltaTrigger::Quarterly,
                 DeltaTrigger::PossibleNonReliance8K
             ]))
         );
-        assert_eq!(
+        check_eq!(
             delta.affected_ciks.get("0001067983"),
             Some(&BTreeSet::from([DeltaTrigger::CorporateEventForm10]))
         );
@@ -2879,7 +2879,7 @@ CIK|Company Name|Form Type|Date Filed|Filename
                 }
             }
         }))?;
-        assert!(matches!(
+        check!(matches!(
             parse_companyfacts_payload("0000000001", &payload),
             Err(Error::Limit(_))
         ));
@@ -2897,20 +2897,20 @@ CIK|Company Name|Form Type|Date Filed|Filename
             }
         }))?;
         let parsed = parse_submissions_payload("0000000001", &sub, Some("2026-12-09"))?;
-        assert_eq!(parsed.entity_name, "Bounded Corp");
-        assert_eq!(parsed.filings.len(), 1);
+        check_eq!(parsed.entity_name, "Bounded Corp");
+        check_eq!(parsed.filings.len(), 1);
         Ok(())
     }
 
     #[test]
     fn bulk_ingest_handles_real_sec_quirks_and_reconstructs_companyfacts() -> Result<()> {
         let valid_doc = clean_primary_document(&serde_json::Value::String("ctvz..txt".into()))?;
-        assert_eq!(valid_doc, "ctvz..txt");
+        check_eq!(valid_doc, "ctvz..txt");
         let valid_xslt =
             clean_primary_document(&serde_json::Value::String("xslF345X03/doc.xml".into()))?;
-        assert_eq!(valid_xslt, "xslF345X03/doc.xml");
-        assert!(clean_primary_document(&serde_json::Value::String("../evil.htm".into())).is_err());
-        assert!(clean_primary_document(&serde_json::Value::String("a/../b.htm".into())).is_err());
+        check_eq!(valid_xslt, "xslF345X03/doc.xml");
+        check!(clean_primary_document(&serde_json::Value::String("../evil.htm".into())).is_err());
+        check!(clean_primary_document(&serde_json::Value::String("a/../b.htm".into())).is_err());
 
         let dir = tempfile::tempdir()?;
         let db_path = dir.path().join("bulk_quirks.sqlite3");
@@ -2971,17 +2971,17 @@ CIK|Company Name|Form Type|Date Filed|Filename
             "2026-12-09T12:00:00Z",
             "sec://submissions.zip",
         )?;
-        assert_eq!(sub_stats.issuers_processed, 1);
-        assert_eq!(sub_stats.skipped_entries, 1);
+        check_eq!(sub_stats.issuers_processed, 1);
+        check_eq!(sub_stats.skipped_entries, 1);
 
         let facts_stats = store.ingest_companyfacts_zip(
             &facts_zip,
             "2026-12-09T12:00:00Z",
             "sec://companyfacts.zip",
         )?;
-        assert_eq!(facts_stats.issuers_processed, 1);
-        assert_eq!(facts_stats.skipped_entries, 1);
-        assert_eq!(facts_stats.facts_upserted, 1);
+        check_eq!(facts_stats.issuers_processed, 1);
+        check_eq!(facts_stats.skipped_entries, 1);
+        check_eq!(facts_stats.facts_upserted, 1);
 
         let reconstructed = store
             .reconstruct_companyfacts_payload(
@@ -2991,11 +2991,11 @@ CIK|Company Name|Form Type|Date Filed|Filename
             )?
             .ok_or_else(|| Error::Integrity("missing reconstructed payload".into()))?;
         let parsed = serde_json::from_slice::<Value>(&reconstructed.bytes)?;
-        assert_eq!(
+        check_eq!(
             parsed.get("cik").and_then(Value::as_str),
             Some("0000794929")
         );
-        assert_eq!(
+        check_eq!(
             parsed
                 .get("facts")
                 .and_then(|f| f.get("us-gaap"))

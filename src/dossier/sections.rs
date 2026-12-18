@@ -472,13 +472,13 @@ mod tests {
             <p>We lease our headquarters and one warehouse facility.</p></div>\
             </body></html>";
         let secs = sections(xml, SectionForm::TenK)?;
-        assert_eq!(labels(&secs), ["1", "1A", "2"]);
-        assert_eq!(
+        check_eq!(labels(&secs), ["1", "1A", "2"]);
+        check_eq!(
             secs.first().map(|s| s.text.as_str()),
             Some("We design and sell widgets to retail customers across North America.")
         );
-        assert_eq!(secs.first().map(|s| s.title.as_str()), Some("Business"));
-        assert_eq!(secs.get(1).map(|s| s.title.as_str()), Some("Risk Factors"));
+        check_eq!(secs.first().map(|s| s.title.as_str()), Some("Business"));
+        check_eq!(secs.get(1).map(|s| s.title.as_str()), Some("Risk Factors"));
         Ok(())
     }
 
@@ -487,8 +487,8 @@ mod tests {
         let xml = "<div><p><span>Item&nbsp;1A.</span><span>Risk Factors</span></p>\
             <p>Demand may decline sharply if consumer spending weakens across markets.</p></div>";
         let secs = sections(xml, SectionForm::TenK)?;
-        assert_eq!(labels(&secs), ["1A"]);
-        assert_eq!(secs.first().map(|s| s.title.as_str()), Some("Risk Factors"));
+        check_eq!(labels(&secs), ["1A"]);
+        check_eq!(secs.first().map(|s| s.title.as_str()), Some("Risk Factors"));
         Ok(())
     }
 
@@ -498,9 +498,9 @@ mod tests {
             <table><tr><td>Net revenue for fiscal year</td><td>1,250.5 million</td></tr>\
             <tr><td>Costs</td><td>40</td></tr></table>";
         let secs = sections(xml, SectionForm::TenK)?;
-        assert_eq!(labels(&secs), ["7"]);
-        assert_eq!(secs.first().map(|s| s.title.as_str()), Some("MD&A"));
-        assert_eq!(
+        check_eq!(labels(&secs), ["7"]);
+        check_eq!(secs.first().map(|s| s.title.as_str()), Some("MD&A"));
+        check_eq!(
             secs.first().map(|s| s.text.as_str()),
             Some("Net revenue for fiscal year | 1,250.5 million\n\nCosts | 40")
         );
@@ -516,8 +516,8 @@ mod tests {
             <p><span style=\"DISPLAY: none\">HIDDEN_SPAN</span>Visible operating paragraph with plenty of characters for the body.</p>\
             </body></html>";
         let secs = sections(xml, SectionForm::TenK)?;
-        assert_eq!(labels(&secs), ["1"]);
-        assert_eq!(
+        check_eq!(labels(&secs), ["1"]);
+        check_eq!(
             secs.first().map(|s| s.text.as_str()),
             Some("Visible operating paragraph with plenty of characters for the body.")
         );
@@ -533,12 +533,12 @@ mod tests {
             <p>Item 1. Legal Proceedings</p>\
             <p>No material legal proceedings are pending against the company today.</p>";
         let secs = sections(xml, SectionForm::TenQ)?;
-        assert_eq!(labels(&secs), ["I.1", "II.1"]);
-        assert_eq!(
+        check_eq!(labels(&secs), ["I.1", "II.1"]);
+        check_eq!(
             secs.first().map(|s| s.title.as_str()),
             Some("Financial Statements")
         );
-        assert_eq!(
+        check_eq!(
             secs.get(1).map(|s| s.title.as_str()),
             Some("Legal Proceedings")
         );
@@ -554,10 +554,10 @@ mod tests {
              <p>Item 2 {long}</p>"
         );
         let secs = sections(&xml, SectionForm::TenK)?;
-        assert_eq!(labels(&secs), ["1"]);
+        check_eq!(labels(&secs), ["1"]);
         let text = secs.first().map(|s| s.text.as_str()).unwrap_or_default();
-        assert!(text.contains("Item 1A above"));
-        assert!(text.contains("Item 2 word"));
+        check!(text.contains("Item 1A above"));
+        check!(text.contains("Item 2 word"));
         Ok(())
     }
 
@@ -571,9 +571,9 @@ mod tests {
         let sec = secs
             .first()
             .ok_or_else(|| Error::Invalid("no section".into()))?;
-        assert!(sec.truncated);
-        assert_eq!(sec.char_count, MAX_SECTION_CHARS);
-        assert_eq!(sec.text.chars().count(), MAX_SECTION_CHARS);
+        check!(sec.truncated);
+        check_eq!(sec.char_count, MAX_SECTION_CHARS);
+        check_eq!(sec.text.chars().count(), MAX_SECTION_CHARS);
         Ok(())
     }
 
@@ -585,9 +585,9 @@ mod tests {
         let sec = secs
             .first()
             .ok_or_else(|| Error::Invalid("no section".into()))?;
-        assert_eq!(sec.text, body);
-        assert_eq!(sec.char_count, body.len());
-        assert_eq!(
+        check_eq!(sec.text, body);
+        check_eq!(sec.char_count, body.len());
+        check_eq!(
             sec.sha256,
             "a58dd8680234c1f8cc2ef2b325a43733605a7f16f288e072de8eae81fd8d6433"
         );
@@ -601,8 +601,8 @@ mod tests {
             "alpha", "beta"
         );
         let secs = sections(&xml, SectionForm::TenK)?;
-        assert_eq!(secs.len(), 1);
-        assert_eq!(
+        check_eq!(secs.len(), 1);
+        check_eq!(
             secs.first().map(|s| s.text.as_str()),
             Some(format!("{:_<50}", "beta").as_str())
         );
@@ -615,7 +615,7 @@ mod tests {
             "<p>Item 1. Business</p><p>Too short.</p>",
             SectionForm::TenK,
         )?;
-        assert!(secs.is_empty());
+        check!(secs.is_empty());
         Ok(())
     }
 
@@ -624,7 +624,7 @@ mod tests {
         let xml = "<p>Item 1. Business</p>\
             <p>Revenue&mdash;growth and &copy; margin, R&amp;D spend, expansion across regions.</p>";
         let secs = sections(xml, SectionForm::TenK)?;
-        assert_eq!(
+        check_eq!(
             secs.first().map(|s| s.text.as_str()),
             Some("Revenue growth and margin, R&D spend, expansion across regions.")
         );
@@ -639,7 +639,7 @@ mod tests {
 
     #[test]
     fn empty_document_yields_no_sections() -> Result<()> {
-        assert_eq!(sections("", SectionForm::TenK)?, Vec::new());
+        check_eq!(sections("", SectionForm::TenK)?, Vec::new());
         Ok(())
     }
 
@@ -652,8 +652,8 @@ mod tests {
             <p>We lease our headquarters and one warehouse facility for operations.</p>\
             </body></html>";
         let secs = sections(xml, SectionForm::TenK)?;
-        assert_eq!(labels(&secs), ["1", "2"]);
-        assert_eq!(
+        check_eq!(labels(&secs), ["1", "2"]);
+        check_eq!(
             secs.first().map(|s| s.text.as_str()),
             Some("Visible operating paragraph with plenty of characters for the body.")
         );

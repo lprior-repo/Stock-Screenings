@@ -1481,18 +1481,18 @@ mod tests {
 
     #[test]
     fn shiller_yyyy_mm_dates_convert_to_month_end_with_leap_and_october_handling() -> Result<()> {
-        assert_eq!(normalize_shiller_date("2026.11")?, "2026-11-30");
-        assert_eq!(normalize_shiller_date("2026.01")?, "2026-01-31");
-        assert_eq!(normalize_shiller_date("2026.02")?, "2026-02-28");
-        assert_eq!(normalize_shiller_date("2024.02")?, "2024-02-29");
-        assert_eq!(normalize_shiller_date("1900.02")?, "1900-02-28");
-        assert_eq!(normalize_shiller_date("2000.02")?, "2000-02-29");
-        assert_eq!(normalize_shiller_date("2026.1")?, "2026-10-31");
-        assert_eq!(normalize_shiller_date("2026-11-30")?, "2026-11-30");
-        assert!(normalize_shiller_date("2026.2").is_err());
-        assert!(normalize_shiller_date("2026.13").is_err());
-        assert!(normalize_shiller_date("2026.00").is_err());
-        assert!(normalize_shiller_date("").is_err());
+        check_eq!(normalize_shiller_date("2026.11")?, "2026-11-30");
+        check_eq!(normalize_shiller_date("2026.01")?, "2026-01-31");
+        check_eq!(normalize_shiller_date("2026.02")?, "2026-02-28");
+        check_eq!(normalize_shiller_date("2024.02")?, "2024-02-29");
+        check_eq!(normalize_shiller_date("1900.02")?, "1900-02-28");
+        check_eq!(normalize_shiller_date("2000.02")?, "2000-02-29");
+        check_eq!(normalize_shiller_date("2026.1")?, "2026-10-31");
+        check_eq!(normalize_shiller_date("2026-11-30")?, "2026-11-30");
+        check!(normalize_shiller_date("2026.2").is_err());
+        check!(normalize_shiller_date("2026.13").is_err());
+        check!(normalize_shiller_date("2026.00").is_err());
+        check!(normalize_shiller_date("").is_err());
         Ok(())
     }
 
@@ -1502,21 +1502,21 @@ mod tests {
         let payload = raw(Dataset::ShillerCape, "shiller", csv_data)?;
         let mut gaps = Vec::new();
         let series = parse_shiller_cape_csv(&payload, "2026-11-30", &mut gaps)?;
-        assert_eq!(series.series_id, SERIES_SHILLER_CAPE);
-        assert_eq!(series.observations.len(), 3);
-        assert!(gaps.is_empty());
+        check_eq!(series.series_id, SERIES_SHILLER_CAPE);
+        check_eq!(series.observations.len(), 3);
+        check!(gaps.is_empty());
 
         let first = series
             .observations
             .first()
             .ok_or_else(|| Error::Invalid("missing first CAPE".into()))?;
-        assert_eq!(first.date, "2024-02-29");
-        assert_eq!(first.value.amount(), Some(Decimal::new(335, 1)));
+        check_eq!(first.date, "2024-02-29");
+        check_eq!(first.value.amount(), Some(Decimal::new(335, 1)));
         match &first.value {
             Observation::Value { provenance, .. } => {
-                assert_eq!(provenance.unit, "ratio");
-                assert_eq!(provenance.location, "/rows/0");
-                assert_eq!(provenance.fiscal_period.as_deref(), Some("2024-02-29"));
+                check_eq!(provenance.unit, "ratio");
+                check_eq!(provenance.location, "/rows/0");
+                check_eq!(provenance.fiscal_period.as_deref(), Some("2024-02-29"));
             }
             _ => return Err(Error::Invalid("expected Observation::Value".into())),
         }
@@ -1525,27 +1525,27 @@ mod tests {
             .observations
             .get(2)
             .ok_or_else(|| Error::Invalid("missing third CAPE".into()))?;
-        assert_eq!(third.date, "2026-10-31");
-        assert_eq!(third.value.amount(), Some(Decimal::new(362, 1)));
+        check_eq!(third.date, "2026-10-31");
+        check_eq!(third.value.amount(), Some(Decimal::new(362, 1)));
 
         let dup = raw(
             Dataset::ShillerCape,
             "shiller",
             b"date,cape\n2026.1,31.0\n2026-10-31,32.0\n",
         )?;
-        assert!(parse_shiller_cape_csv(&dup, "2026-12-10", &mut gaps).is_err());
+        check!(parse_shiller_cape_csv(&dup, "2026-12-10", &mut gaps).is_err());
         let oob = raw(
             Dataset::ShillerCape,
             "shiller",
             b"date,cape\n2026-11-30,200.01\n",
         )?;
-        assert!(parse_shiller_cape_csv(&oob, "2026-12-10", &mut gaps).is_err());
+        check!(parse_shiller_cape_csv(&oob, "2026-12-10", &mut gaps).is_err());
         let zero = raw(
             Dataset::ShillerCape,
             "shiller",
             b"date,cape\n2026-11-30,0\n",
         )?;
-        assert!(parse_shiller_cape_csv(&zero, "2026-12-10", &mut gaps).is_err());
+        check!(parse_shiller_cape_csv(&zero, "2026-12-10", &mut gaps).is_err());
         Ok(())
     }
 
@@ -1555,14 +1555,14 @@ mod tests {
         let payload = raw(Dataset::ShillerCape, "shiller", json_obj)?;
         let mut gaps = Vec::new();
         let series = parse_shiller_cape_json(&payload, "2026-12-10", &mut gaps)?;
-        assert_eq!(series.series_id, SERIES_SHILLER_CAPE);
-        assert_eq!(series.observations.len(), 1);
+        check_eq!(series.series_id, SERIES_SHILLER_CAPE);
+        check_eq!(series.observations.len(), 1);
         let obs = series
             .observations
             .first()
             .ok_or_else(|| Error::Invalid("missing CAPE JSON".into()))?;
-        assert_eq!(obs.date, "2026-10-31");
-        assert_eq!(obs.value.amount(), Some(Decimal::new(342, 1)));
+        check_eq!(obs.date, "2026-10-31");
+        check_eq!(obs.value.amount(), Some(Decimal::new(342, 1)));
 
         let arr_payload = raw(
             Dataset::ShillerCape,
@@ -1574,8 +1574,8 @@ mod tests {
             .observations
             .first()
             .ok_or_else(|| Error::Invalid("missing CAPE array".into()))?;
-        assert_eq!(arr_obs.date, "2026-10-31");
-        assert_eq!(arr_obs.value.amount(), Some(Decimal::new(285, 1)));
+        check_eq!(arr_obs.date, "2026-10-31");
+        check_eq!(arr_obs.value.amount(), Some(Decimal::new(285, 1)));
         Ok(())
     }
 
@@ -1588,14 +1588,14 @@ mod tests {
         )?;
         let mut gaps = Vec::new();
         let series = parse_sp500_earnings_yield_csv(&payload, "2026-12-10", &mut gaps)?;
-        assert_eq!(series.series_id, SERIES_SP500_EARNINGS_YIELD);
-        assert_eq!(series.observations.len(), 2);
+        check_eq!(series.series_id, SERIES_SP500_EARNINGS_YIELD);
+        check_eq!(series.observations.len(), 2);
         let second = series
             .observations
             .get(1)
             .ok_or_else(|| Error::Invalid("missing E/P".into()))?;
-        assert_eq!(second.date, "2026-11-30");
-        assert_eq!(second.value.amount(), Some(Decimal::new(42, 3)));
+        check_eq!(second.date, "2026-11-30");
+        check_eq!(second.value.amount(), Some(Decimal::new(42, 3)));
 
         let pct_payload = raw(
             Dataset::Sp500EarningsYield,
@@ -1603,7 +1603,7 @@ mod tests {
             b"date,earnings_yield_pct\n2026-11-30,4.2\n",
         )?;
         let pct_series = parse_sp500_earnings_yield_csv(&pct_payload, "2026-12-10", &mut gaps)?;
-        assert_eq!(
+        check_eq!(
             pct_series
                 .observations
                 .first()
@@ -1621,11 +1621,11 @@ mod tests {
             .observations
             .first()
             .ok_or_else(|| Error::Invalid("missing PE-derived E/P".into()))?;
-        assert_eq!(pe_obs.value.amount(), Some(Decimal::new(4, 2)));
+        check_eq!(pe_obs.value.amount(), Some(Decimal::new(4, 2)));
         match &pe_obs.value {
             Observation::Value { provenance, .. } => {
-                assert_eq!(provenance.unit, "ratio");
-                assert!(
+                check_eq!(provenance.unit, "ratio");
+                check!(
                     provenance
                         .transformations
                         .iter()
@@ -1640,7 +1640,7 @@ mod tests {
             "shiller",
             b"date,earnings_yield\n2026-11-30,1.01\n",
         )?;
-        assert!(parse_sp500_earnings_yield_csv(&bad_payload, "2026-12-10", &mut gaps).is_err());
+        check!(parse_sp500_earnings_yield_csv(&bad_payload, "2026-12-10", &mut gaps).is_err());
         Ok(())
     }
 
@@ -1653,13 +1653,13 @@ mod tests {
         )?;
         let mut gaps = Vec::new();
         let (cape, ey) = parse_shiller_bundle_csv(&payload, "2026-12-10", &mut gaps)?;
-        assert_eq!(cape.series_id, SERIES_SHILLER_CAPE);
-        assert_eq!(ey.series_id, SERIES_SP500_EARNINGS_YIELD);
-        assert_eq!(
+        check_eq!(cape.series_id, SERIES_SHILLER_CAPE);
+        check_eq!(ey.series_id, SERIES_SP500_EARNINGS_YIELD);
+        check_eq!(
             cape.observations.first().and_then(|o| o.value.amount()),
             Some(Decimal::new(345, 1))
         );
-        assert_eq!(
+        check_eq!(
             ey.observations.first().and_then(|o| o.value.amount()),
             Some(Decimal::new(5, 2))
         );
@@ -1669,16 +1669,16 @@ mod tests {
     #[test]
     fn request_builders_and_required_fred_series_match_conventions() -> Result<()> {
         let cape_req = shiller_cape_request("ie_data.csv");
-        assert_eq!(cape_req.dataset, Dataset::ShillerCape);
-        assert!(cape_req.service == Service::Shiller);
-        assert_eq!(cape_req.endpoint, "ie_data.csv");
+        check_eq!(cape_req.dataset, Dataset::ShillerCape);
+        check!(cape_req.service == Service::Shiller);
+        check_eq!(cape_req.endpoint, "ie_data.csv");
 
         let ey_req = sp500_earnings_yield_request("sp500_ep.csv");
-        assert_eq!(ey_req.dataset, Dataset::Sp500EarningsYield);
-        assert!(ey_req.service == Service::Shiller);
-        assert_eq!(ey_req.endpoint, "sp500_ep.csv");
+        check_eq!(ey_req.dataset, Dataset::Sp500EarningsYield);
+        check!(ey_req.service == Service::Shiller);
+        check_eq!(ey_req.endpoint, "sp500_ep.csv");
 
-        assert_eq!(
+        check_eq!(
             required_fred_series(),
             ["BAMLC0A0CMEY", "DGS10", "DTB3", "DGS3MO", "CPIAUCSL"]
         );
@@ -1725,34 +1725,34 @@ mod tests {
             ),
         ];
         let summary = evaluate_macro_triggers(&cape_lock, as_of, &policy, 5, 45)?;
-        assert_eq!(summary.defensive_market, DefensiveMarketStatus::Defensive);
-        assert_eq!(summary.fcf_yield_hurdle, Some(Decimal::new(675, 4)));
-        assert_eq!(
+        check_eq!(summary.defensive_market, DefensiveMarketStatus::Defensive);
+        check_eq!(summary.fcf_yield_hurdle, Some(Decimal::new(675, 4)));
+        check_eq!(
             summary.tbill_3m,
             Some(TbillObservation {
                 series: TbillSeries::Dtb3,
                 yield_pct: Decimal::new(450, 2),
             })
         );
-        assert_eq!(
+        check_eq!(
             summary.tbill_3m.map(|t| t.series.as_str()),
             Some(SERIES_TBILL_3M)
         );
-        assert_eq!(
+        check_eq!(
             summary.cape,
             Some(DatedRatio {
                 value: Decimal::new(340, 1),
                 date: "2026-11-30".into(),
             })
         );
-        assert_eq!(
+        check_eq!(
             summary.sp500_earnings_yield,
             Some(DatedRatio {
                 value: Decimal::new(48, 3),
                 date: "2026-11-30".into(),
             })
         );
-        assert!(summary.defensive_reasons.iter().any(|r| r.contains("CAPE")));
+        check!(summary.defensive_reasons.iter().any(|r| r.contains("CAPE")));
 
         // 2. Defensive lock via S&P E/P < DGS10 / 100, DGS3MO fallback when DTB3 is stale, and 6% floor.
         let ep_lock = vec![
@@ -1794,19 +1794,19 @@ mod tests {
             ),
         ];
         let ep_summary = evaluate_macro_triggers(&ep_lock, as_of, &policy, 5, 45)?;
-        assert_eq!(
+        check_eq!(
             ep_summary.defensive_market,
             DefensiveMarketStatus::Defensive
         );
-        assert_eq!(ep_summary.fcf_yield_hurdle, Some(Decimal::new(6, 2)));
-        assert_eq!(
+        check_eq!(ep_summary.fcf_yield_hurdle, Some(Decimal::new(6, 2)));
+        check_eq!(
             ep_summary.tbill_3m,
             Some(TbillObservation {
                 series: TbillSeries::Dgs3Mo,
                 yield_pct: Decimal::new(430, 2),
             })
         );
-        assert_eq!(
+        check_eq!(
             ep_summary.tbill_3m.map(|t| t.series.as_str()),
             Some(SERIES_TBILL_3M_CMT)
         );
@@ -1832,18 +1832,18 @@ mod tests {
                 "ratio",
             ),
         ];
-        assert_eq!(
+        check_eq!(
             evaluate_macro_triggers(&clear, as_of, &policy, 5, 45)?.defensive_market,
             DefensiveMarketStatus::NonDefensive
         );
 
         // 4. Staleness: expired yields & CAPE return None and Indeterminate status.
         let stale = evaluate_macro_triggers(&clear, as_of, &policy, 0, 5)?;
-        assert_eq!(stale.treasury_10y_pct, None);
-        assert_eq!(stale.cape, None);
-        assert_eq!(stale.sp500_earnings_yield, None);
-        assert_eq!(stale.defensive_market, DefensiveMarketStatus::Indeterminate);
-        assert!(
+        check_eq!(stale.treasury_10y_pct, None);
+        check_eq!(stale.cape, None);
+        check_eq!(stale.sp500_earnings_yield, None);
+        check_eq!(stale.defensive_market, DefensiveMarketStatus::Indeterminate);
+        check!(
             stale
                 .defensive_reasons
                 .iter()
@@ -1864,17 +1864,17 @@ mod tests {
         let payload = raw(Dataset::ShillerCape, "shiller", &csv_bytes)?;
         let mut gaps = Vec::new();
         let err = parse_shiller_cape_csv(&payload, "2026-12-10", &mut gaps);
-        assert!(matches!(err, Err(Error::Limit(_))));
+        check!(matches!(err, Err(Error::Limit(_))));
         Ok(())
     }
 
     #[test]
     fn trading_day_age_computes_deterministic_weekdays_across_calendar_ranges() -> Result<()> {
-        assert_eq!(trading_day_age("2026-12-10", "2026-12-10")?, 0);
-        assert_eq!(trading_day_age("2026-12-09", "2026-12-10")?, 1);
-        assert_eq!(trading_day_age("2026-12-04", "2026-12-07")?, 1);
-        assert_eq!(trading_day_age("1985-05-01", "1985-05-03")?, 2);
-        assert!(trading_day_age("2026-12-11", "2026-12-10").is_err());
+        check_eq!(trading_day_age("2026-12-10", "2026-12-10")?, 0);
+        check_eq!(trading_day_age("2026-12-09", "2026-12-10")?, 1);
+        check_eq!(trading_day_age("2026-12-04", "2026-12-07")?, 1);
+        check_eq!(trading_day_age("1985-05-01", "1985-05-03")?, 2);
+        check!(trading_day_age("2026-12-11", "2026-12-10").is_err());
         Ok(())
     }
 
@@ -1887,12 +1887,12 @@ mod tests {
         )?;
         let mut gaps = Vec::new();
         let (cape, ey) = parse_shiller_bundle_csv(&payload, "2026-12-10", &mut gaps)?;
-        assert_eq!(gaps.len(), 2);
-        assert!(matches!(
+        check_eq!(gaps.len(), 2);
+        check!(matches!(
             cape.observations.first().map(|o| &o.value),
             Some(Observation::Missing { .. })
         ));
-        assert!(matches!(
+        check!(matches!(
             ey.observations.first().map(|o| &o.value),
             Some(Observation::Missing { .. })
         ));
@@ -1901,8 +1901,8 @@ mod tests {
 
     #[test]
     fn tbill_series_and_summary_serde_roundtrip_preserve_values() -> Result<()> {
-        assert_eq!(TbillSeries::Dtb3.as_str(), SERIES_TBILL_3M);
-        assert_eq!(TbillSeries::Dgs3Mo.as_str(), SERIES_TBILL_3M_CMT);
+        check_eq!(TbillSeries::Dtb3.as_str(), SERIES_TBILL_3M);
+        check_eq!(TbillSeries::Dgs3Mo.as_str(), SERIES_TBILL_3M_CMT);
         let summary = MacroValuationSummary {
             ig_yield_pct: Some(Decimal::new(500, 2)),
             treasury_10y_pct: Some(Decimal::new(410, 2)),
@@ -1924,7 +1924,7 @@ mod tests {
         };
         let encoded = serde_json::to_string(&summary)?;
         let decoded: MacroValuationSummary = serde_json::from_str(&encoded)?;
-        assert_eq!(decoded, summary);
+        check_eq!(decoded, summary);
         Ok(())
     }
 
@@ -1936,19 +1936,19 @@ mod tests {
             b"not an excel workbook",
         )?;
         let mut gaps = Vec::new();
-        assert!(matches!(
+        check!(matches!(
             parse_shiller_ie_data_xls(&bad, "2026-12-10", &mut gaps),
             Err(Error::Source(_))
         ));
-        assert_eq!(
+        check_eq!(
             xls_date_text(&calamine::Data::Float(2026.01)).as_deref(),
             Some("2026.01")
         );
-        assert_eq!(
+        check_eq!(
             xls_date_text(&calamine::Data::Float(2026.1)).as_deref(),
             Some("2026.10")
         );
-        assert_eq!(
+        check_eq!(
             xls_date_text(&calamine::Data::String(" 2025.12 ".into())).as_deref(),
             Some("2025.12")
         );
@@ -2004,9 +2004,7 @@ mod proptests {
             min_hurdle_bps in 300_i64..=1_200_i64,
             cape_stale in any::<bool>(),
         ) {
-            let mut policy = Filter4Policy::default();
-            policy.fcf_spread_over_ig = Decimal::new(spread_bps, 4);
-            policy.min_fcf_yield = Decimal::new(min_hurdle_bps, 4);
+            let policy = Filter4Policy { fcf_spread_over_ig: Decimal::new(spread_bps,4), min_fcf_yield: Decimal::new(min_hurdle_bps,4), ..Filter4Policy::default() };
             let mut series = Vec::new();
             if let Some(ig) = ig_micro {
                 series.push(test_series(SERIES_IG_YIELD, "2026-12-08", Decimal::new(ig, 4), "percent"));
@@ -2033,7 +2031,7 @@ mod proptests {
                 match ig_micro {
                     None => prop_assert_eq!(summary.fcf_yield_hurdle, None),
                     Some(ig) => {
-                        let expected = (Decimal::new(ig, 6) + policy.fcf_spread_over_ig)
+                        let expected = Decimal::new(ig, 6).checked_add(policy.fcf_spread_over_ig).ok_or_else(||proptest::test_runner::TestCaseError::fail("hurdle overflow"))?
                             .max(policy.min_fcf_yield);
                         prop_assert_eq!(summary.fcf_yield_hurdle, Some(expected));
                     }

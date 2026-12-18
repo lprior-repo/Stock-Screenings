@@ -199,15 +199,20 @@ mod tests {
               ]
             }"#,
         )?;
-        assert!(apply(&supplement_path, &mut snapshot, &mut stage).is_err());
-        assert!(
-            snapshot.issuers[0].annuals[0]
+        check!(apply(&supplement_path, &mut snapshot, &mut stage).is_err());
+        check!(
+            !snapshot
+                .issuers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing issuers"))?
+                .annuals
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing annuals"))?
                 .fields
-                .get("goodwillImpairment")
-                .is_none()
+                .contains_key("goodwillImpairment")
         );
-        assert!(snapshot.payloads.is_empty());
-        assert!(snapshot.attempts.is_empty());
+        check!(snapshot.payloads.is_empty());
+        check!(snapshot.attempts.is_empty());
         Ok(())
     }
 }

@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use screener::{
     calendar::{last_session_before, price_age},
     calendar_source::{PINNED_XNYS_SHA256, generate_xnys_sessions},
@@ -45,26 +50,25 @@ fn last_session_before_handles_weekends_holidays_and_bounds() {
 }
 
 #[test]
-fn committed_calendar_has_pinned_provenance_and_expected_bounds() {
+fn committed_calendar_has_pinned_provenance_and_expected_bounds()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
     let regenerated = generate_xnys_sessions();
-    assert!(
+    check!(
         regenerated.is_ok(),
         "calendar regeneration failed: {regenerated:?}"
     );
-    let Ok(regenerated) = regenerated else {
-        return;
-    };
-    assert_eq!(regenerated, CALENDAR);
-    assert!(regenerated.ends_with('\n'));
-    assert_eq!(
+    let regenerated = regenerated?;
+    check_eq!(regenerated, CALENDAR);
+    check!(regenerated.ends_with('\n'));
+    check_eq!(
         format!("{:x}", sha2::Sha256::digest(regenerated.as_bytes())),
         PINNED_XNYS_SHA256
     );
     let days: Vec<&str> = CALENDAR.lines().collect();
-    assert_eq!(days.len(), 11_577);
-    assert_eq!(days.first(), Some(&"1990-01-02"));
-    assert_eq!(days.last(), Some(&"2035-12-31"));
-    assert!(days.windows(2).all(|pair| pair[0] < pair[1]));
+    check_eq!(days.len(), 11_577);
+    check_eq!(days.first(), Some(&"1990-01-02"));
+    check_eq!(days.last(), Some(&"2035-12-31"));
+    check!(days.windows(2).all(|pair| matches!(pair,[a,b] if a<b)));
     for closure in [
         "1994-04-27",
         "2001-09-11",
@@ -78,9 +82,11 @@ fn committed_calendar_has_pinned_provenance_and_expected_bounds() {
         "2018-12-05",
         "2025-01-09",
     ] {
-        assert!(
+        check!(
             days.binary_search(&closure).is_err(),
             "{closure} must be closed"
         );
     }
+
+    Ok(())
 }

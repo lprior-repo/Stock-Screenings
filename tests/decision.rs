@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::{collections::BTreeMap, path::Path};
 
 use screener::{
@@ -158,8 +163,8 @@ fn fixture(
         .find(|company| company.ticker == "FULL")
         .ok_or("FULL decision missing")?;
     if !light_filter3_fail {
-        assert_eq!(full_result.trigger, NumericValue::Amount(trigger));
-        assert_eq!(full_result.chosen_lens.as_deref(), Some("no_growth"));
+        check_eq!(full_result.trigger, NumericValue::Amount(trigger));
+        check_eq!(full_result.chosen_lens.as_deref(), Some("no_growth"));
     }
     Ok(run)
 }
@@ -179,7 +184,7 @@ fn fixture_status(
 
 #[test]
 fn confirmed_light_and_deep_answers_clear_exact_price_gate() -> TestResult {
-    assert_eq!(
+    check_eq!(
         fixture_status(true, false, Engine::Current)?,
         Status::ReadyForDecision
     );
@@ -188,7 +193,7 @@ fn confirmed_light_and_deep_answers_clear_exact_price_gate() -> TestResult {
 
 #[test]
 fn incomplete_run_level_answers_block_current_readiness() -> TestResult {
-    assert_eq!(
+    check_eq!(
         fixture_status(false, false, Engine::Current)?,
         Status::DeepReview
     );
@@ -203,8 +208,8 @@ fn verified_light_filter_three_failure_rejects_without_deep_answers() -> TestRes
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert_eq!(full.status, Status::Rejected);
-    assert!(
+    check_eq!(full.status, Status::Rejected);
+    check!(
         full.reasons
             .iter()
             .any(|reason| reason.contains("verified hard-stop failure: filters 3"))
@@ -214,13 +219,13 @@ fn verified_light_filter_three_failure_rejects_without_deep_answers() -> TestRes
         .iter()
         .find(|item| item.ticker == "FULL")
         .ok_or("audit item absent")?;
-    assert_eq!(audit.original_failures, vec![3]);
+    check_eq!(audit.original_failures, vec![3]);
     let near_miss = run
         .near_misses
         .iter()
         .find(|item| item.ticker == "FULL")
         .ok_or("near miss absent")?;
-    assert!(
+    check!(
         near_miss
             .reasons
             .iter()
@@ -237,14 +242,14 @@ fn current_decision_keeps_all_simultaneous_blockers() -> TestResult {
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert_eq!(full.status, Status::Rejected);
+    check_eq!(full.status, Status::Rejected);
     for expected in [
         "synthetic reconciliation mismatch",
         "verified hard-stop failure: filters 3",
         "run-level cycle note or owner decision missing",
         "run-level framework answers incomplete",
     ] {
-        assert!(
+        check!(
             full.reasons.iter().any(|reason| reason.contains(expected)),
             "missing blocker: {expected}"
         );
@@ -255,8 +260,8 @@ fn current_decision_keeps_all_simultaneous_blockers() -> TestResult {
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("archived FULL absent")?;
-    assert_eq!(archived_full.status, Status::Rejected);
-    assert!(
+    check_eq!(archived_full.status, Status::Rejected);
+    check!(
         !archived_full
             .reasons
             .iter()
@@ -268,8 +273,8 @@ fn current_decision_keeps_all_simultaneous_blockers() -> TestResult {
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("prior FULL absent")?;
-    assert_eq!(prior_full.status, Status::Rejected);
-    assert!(
+    check_eq!(prior_full.status, Status::Rejected);
+    check!(
         !prior_full
             .reasons
             .iter()
@@ -288,15 +293,15 @@ fn replay_022_audit_selection_matches_current_while_blockers_differ() -> TestRes
         .iter()
         .find(|item| item.ticker == "FULL")
         .ok_or("FULL audit item absent")?;
-    assert_eq!(failed.original_failures, vec![3]);
-    assert_eq!(archived.audit, current.audit);
-    assert_eq!(prior.audit, current.audit);
+    check_eq!(failed.original_failures, vec![3]);
+    check_eq!(archived.audit, current.audit);
+    check_eq!(prior.audit, current.audit);
     let archived_full = archived
         .companies
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("archived FULL absent")?;
-    assert!(
+    check!(
         !archived_full
             .reasons
             .iter()
@@ -316,17 +321,17 @@ fn summary_names_selected_lens_and_simple_sector_value() -> TestResult {
     full.chosen_lens = Some("sector".into());
     full.metrics.simple_sector_value = true;
     let summary = screener::decision::summary(&run)?;
-    assert!(summary.contains("lens sector (simple sector value)"));
+    check!(summary.contains("lens sector (simple sector value)"));
     Ok(())
 }
 
 #[test]
 fn legacy_engine_keeps_its_historical_decision_semantics() -> TestResult {
-    assert_eq!(
+    check_eq!(
         fixture_status(false, false, Engine::Legacy)?,
         Status::ReadyForDecision
     );
-    assert_eq!(
+    check_eq!(
         fixture_status(true, true, Engine::Legacy)?,
         Status::NeedsResearch
     );
@@ -356,8 +361,8 @@ fn require_revised_filter4_recomputes_coverage_and_near_misses_after_demotion() 
         .get("ready_for_decision")
         .copied()
         .unwrap_or(0);
-    assert_eq!(before_ready, 1);
-    assert_eq!(run.members_at_or_below_trigger, 1);
+    check_eq!(before_ready, 1);
+    check_eq!(run.members_at_or_below_trigger, 1);
     let before_queue = run.coverage.queue;
     run.near_misses.push(screener::decision::NearMiss {
         ticker: "STALE".into(),
@@ -377,18 +382,18 @@ fn require_revised_filter4_recomputes_coverage_and_near_misses_after_demotion() 
         .iter()
         .find(|c| c.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert_eq!(demoted.status, Status::DeepReview);
-    assert_eq!(
+    check_eq!(demoted.status, Status::DeepReview);
+    check_eq!(
         run.status_counts
             .get("ready_for_decision")
             .copied()
             .unwrap_or(0),
         0
     );
-    assert_eq!(run.members_at_or_below_trigger, 0);
-    assert_eq!(run.coverage.queue, before_queue.saturating_add(1));
-    assert!(!run.near_misses.iter().any(|item| item.ticker == "STALE"));
-    assert!(!run.near_misses.iter().any(|item| {
+    check_eq!(run.members_at_or_below_trigger, 0);
+    check_eq!(run.coverage.queue, before_queue.saturating_add(1));
+    check!(!run.near_misses.iter().any(|item| item.ticker == "STALE"));
+    check!(!run.near_misses.iter().any(|item| {
         item.ticker == "FULL"
             && item
                 .reasons

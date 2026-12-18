@@ -1136,22 +1136,26 @@ mod staged_sec_tests {
         };
         let (facts_payload, documents) =
             sec_sources(&mut issuer, &options, 12, &mut provider, &mut collector)?;
-        assert!(documents.is_empty());
+        check!(documents.is_empty());
         let facts_payload = facts_payload.ok_or_else(|| {
             Error::Source("fixture Company Facts payload was not captured".into())
         })?;
 
-        assert_eq!(facts_payload.reference.hash, crate::model::sha256(facts));
-        assert_eq!(facts_payload.reference.dataset, Dataset::SecCompanyFacts);
-        assert_eq!(facts_payload.bytes, facts);
-        assert_eq!(collector.references.len(), 3);
-        assert_eq!(
-            collector.references[2].dataset,
+        check_eq!(facts_payload.reference.hash, crate::model::sha256(facts));
+        check_eq!(facts_payload.reference.dataset, Dataset::SecCompanyFacts);
+        check_eq!(facts_payload.bytes, facts);
+        check_eq!(collector.references.len(), 3);
+        check_eq!(
+            collector
+                .references
+                .get(2)
+                .ok_or_else(|| std::io::Error::other("missing references"))?
+                .dataset,
             Dataset::SecSubmissionHistory
         );
-        assert!(collector.payload(0).is_err());
-        assert_eq!(stage.payload_refs()?.len(), 3);
-        assert!(
+        check!(collector.payload(0).is_err());
+        check_eq!(stage.payload_refs()?.len(), 3);
+        check!(
             stage
                 .payload_refs()?
                 .iter()
@@ -1189,15 +1193,15 @@ fn quarterly_request_respects_filing_vintage_and_newer_annuals() -> Result<()> {
         ],
         filing_history_complete: None,
     };
-    assert!(current_quarter_request(&issuer, "2026-10-31")?.is_none());
+    check!(current_quarter_request(&issuer, "2026-10-31")?.is_none());
     let request = current_quarter_request(&issuer, "2026-12-07")?
         .ok_or_else(|| Error::Integrity("eligible quarterly filing disappeared".into()))?;
-    assert_eq!(request.dataset, Dataset::QuarterlyReport);
-    assert_eq!(
+    check_eq!(request.dataset, Dataset::QuarterlyReport);
+    check_eq!(
         request.source(false),
         "sec/Archives/edgar/data/123456/000012345626000001/statement.htm"
     );
-    assert!(current_quarter_request(&issuer, "2027-02-02")?.is_none());
+    check!(current_quarter_request(&issuer, "2027-02-02")?.is_none());
     Ok(())
 }
 

@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 use std::{error::Error, fs, path::Path, process::Command};
@@ -15,7 +20,7 @@ fn cli(store: &Path, args: &[&str]) -> Result<String, Box<dyn Error>> {
         .env("HTTPS_PROXY", "http://127.0.0.1:9")
         .env("ALL_PROXY", "http://127.0.0.1:9")
         .output()?;
-    assert!(
+    check!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
@@ -92,7 +97,7 @@ fn operator_reported_ffo_has_verifiable_provenance_and_sector_value() -> Result<
         .iter()
         .find(|p| p.source == "local:reported-facts")
         .ok_or("missing supplement")?;
-    assert_eq!(raw.hash, screener::model::sha256(&fs::read(input)?));
+    check_eq!(raw.hash, screener::model::sha256(&fs::read(input)?));
     let run = cli(&store, &["run", "--snapshot", snap])?;
     let id = run.split_whitespace().nth(1).ok_or("missing run id")?;
     let out = dir.path().join("output.json");
@@ -107,14 +112,23 @@ fn operator_reported_ffo_has_verifiable_provenance_and_sector_value() -> Result<
         ],
     )?;
     let result: Value = serde_json::from_slice(&fs::read(out)?)?;
-    let company = result["companies"]
+    let company = result
+        .pointer("/companies")
+        .ok_or("missing /companies")?
         .as_array()
         .ok_or("no results")?
         .iter()
         .find(|x| x["ticker"] == "FULL")
         .ok_or("issuer missing")?;
-    assert_eq!(company["metrics"]["simple_sector_value"], true);
-    let price = company["metrics"]["sector_value"]["value"]
+    check_eq!(
+        *company
+            .pointer("/metrics/simple_sector_value")
+            .ok_or("missing /metrics/simple_sector_value")?,
+        true
+    );
+    let price = company
+        .pointer("/metrics/sector_value/value")
+        .ok_or("missing /metrics/sector_value/value")?
         .as_str()
         .ok_or("missing FFO value")?;
     let actual = Decimal::from_str_exact(price)?;
@@ -170,7 +184,7 @@ fn operator_reported_ffo_has_verifiable_provenance_and_sector_value() -> Result<
     let expected = equity_value
         .checked_div(Decimal::from(10_000_000))
         .ok_or("expected sector value per share")?;
-    assert!(
+    check!(
         actual
             .checked_sub(expected)
             .ok_or("sector value difference")?

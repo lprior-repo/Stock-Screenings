@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::path::Path;
 
 use rust_decimal::Decimal;
@@ -16,7 +21,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 fn close(actual: Decimal, expected: &str, tolerance: Decimal) -> TestResult {
     let expected = Decimal::from_str_exact(expected)?;
-    assert!(
+    check!(
         actual
             .checked_sub(expected)
             .ok_or("difference overflow")?
@@ -98,7 +103,7 @@ fn fixture() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert!(matches!(
+    check!(matches!(
         full.anchors.earnings_yield,
         Some(NumericValue::Amount(_))
     ));
@@ -225,13 +230,13 @@ fn reinvestment_median_is_bounded_after_the_median() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL metrics absent")?;
-    assert_eq!(current_row.reinvestment_rate.amount(), Some(Decimal::ZERO));
+    check_eq!(current_row.reinvestment_rate.amount(), Some(Decimal::ZERO));
     let legacy = screener::numeric::screen_legacy(&snapshot, &policy)?;
     let legacy_row = legacy
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("legacy FULL metrics absent")?;
-    assert_eq!(
+    check_eq!(
         legacy_row.reinvestment_rate.amount(),
         Some(Decimal::new(2, 1))
     );
@@ -240,7 +245,7 @@ fn reinvestment_median_is_bounded_after_the_median() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("0.2.2 FULL metrics absent")?;
-    assert_eq!(
+    check_eq!(
         version_022_row.reinvestment_rate.amount(),
         Some(Decimal::new(2, 1))
     );
@@ -308,20 +313,20 @@ fn disclosed_real_growth_is_uncapped_but_credit_remains_capped() -> TestResult {
         .amount()
         .ok_or("ten-year growth missing")?;
     let cap = policy.valuation.growth_cap;
-    assert!(five_year > cap && ten_year > cap);
-    assert_eq!(full.credited_growth_rate.amount(), Some(cap));
+    check!(five_year > cap && ten_year > cap);
+    check_eq!(full.credited_growth_rate.amount(), Some(cap));
     let legacy = screener::numeric::screen_legacy(&snapshot, &policy)?;
     let legacy_full = legacy
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("legacy FULL metrics absent")?;
-    assert_eq!(legacy_full.real_growth_five_year.amount(), Some(cap));
+    check_eq!(legacy_full.real_growth_five_year.amount(), Some(cap));
     let version_022 = screener::numeric::screen_0_2_2(&snapshot, &policy)?;
     let version_022_full = version_022
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("0.2.2 FULL metrics absent")?;
-    assert_eq!(version_022_full.real_growth_five_year.amount(), Some(cap));
+    check_eq!(version_022_full.real_growth_five_year.amount(), Some(cap));
     Ok(())
 }
 
@@ -347,7 +352,7 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL metrics absent")?;
-    assert!(full.derivations.iter().all(|item| {
+    check!(full.derivations.iter().all(|item| {
         item.source_paths
             .iter()
             .any(|path| path == "/policy/effective-policy-hash")
@@ -357,13 +362,13 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         .iter()
         .find(|item| item.output == "sector_value")
         .ok_or("sector derivation absent")?;
-    assert!(
+    check!(
         sector_derivation
             .source_paths
             .iter()
             .any(|path| path == "/macro_series/CPIAUCSL")
     );
-    assert!(
+    check!(
         sector_derivation
             .formula
             .contains("restated to current dollars")
@@ -373,7 +378,7 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("legacy FULL metrics absent")?;
-    assert!(legacy_full.derivations.iter().all(|item| {
+    check!(legacy_full.derivations.iter().all(|item| {
         item.source_paths
             .iter()
             .any(|path| path == &format!("/policy/{}", snapshot.policy_hash))
@@ -383,7 +388,7 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         .iter()
         .find(|item| item.output == "sector_value")
         .ok_or("legacy sector derivation absent")?;
-    assert!(
+    check!(
         !legacy_sector_derivation
             .source_paths
             .iter()
@@ -396,7 +401,7 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         ..snapshot
     };
     let version_022 = screener::numeric::screen_0_2_2(&frozen_snapshot, &policy)?;
-    assert_eq!(
+    check_eq!(
         sha256(&serde_json::to_vec(&version_022)?),
         "413a57ea0ec892e8a3088eeab806bfa5b0da8dcb73239be75f9f5db26301dd2a"
     );
@@ -404,7 +409,7 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("0.2.2 FULL metrics absent")?;
-    assert!(version_022_full.derivations.iter().all(|item| {
+    check!(version_022_full.derivations.iter().all(|item| {
         item.source_paths
             .iter()
             .any(|path| path == &format!("/policy/{}", frozen_snapshot.policy_hash))
@@ -414,7 +419,7 @@ fn effective_policy_hash_is_used_only_by_current_derivations() -> TestResult {
         .iter()
         .find(|item| item.output == "sector_value")
         .ok_or("0.2.2 sector derivation absent")?;
-    assert!(
+    check!(
         !version_022_sector
             .source_paths
             .iter()
@@ -459,15 +464,15 @@ fn stale_older_period_does_not_invalidate_current_window_value() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL metrics absent")?;
-    assert!(matches!(
+    check!(matches!(
         full.no_growth.value_per_share,
         NumericValue::Amount(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.real_growth_ten_year,
         NumericValue::Missing(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.growth.value_per_share,
         NumericValue::Missing(_)
     ));
@@ -518,7 +523,7 @@ fn trigger_boundary_and_price_change_are_monotone() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert_eq!(
+    check_eq!(
         exact.no_growth.remaining_cushion,
         NumericValue::Amount(Decimal::new(12, 2))
     );
@@ -541,7 +546,7 @@ fn trigger_boundary_and_price_change_are_monotone() -> TestResult {
         .remaining_cushion
         .amount()
         .ok_or("exact cushion absent")?;
-    assert!(lower_cushion > exact_cushion);
+    check!(lower_cushion > exact_cushion);
     Ok(())
 }
 
@@ -636,7 +641,7 @@ fn split_preserves_price_to_value_ratio() -> TestResult {
         .find(|item| item.ticker == "FULL")
         .and_then(|item| item.price.amount())
         .ok_or("split price missing")?;
-    assert_eq!(
+    check_eq!(
         split_price
             .checked_div(split_value)
             .ok_or("split ratio division")?,
@@ -692,19 +697,19 @@ fn negative_earnings_and_missing_denominators_are_named_not_passes() -> TestResu
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert!(matches!(
+    check!(matches!(
         full.anchors.cycle_average_pe,
         NumericValue::NotApplicable(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.anchors.pe_times_book,
         NumericValue::NotApplicable(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.anchors.earnings_yield_spread,
         NumericValue::NotApplicable(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.anchors.earnings_yield,
         Some(NumericValue::Amount(value)) if value < Decimal::ZERO
     ));
@@ -734,10 +739,10 @@ fn negative_earnings_and_missing_denominators_are_named_not_passes() -> TestResu
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert!(
+    check!(
         matches!(&full.no_growth.value_per_share,NumericValue::Missing(reason) if reason.contains("cashAndCashEquivalents"))
     );
-    assert!(
+    check!(
         full.gaps
             .iter()
             .any(|reason| reason.contains("cashAndCashEquivalents"))
@@ -773,7 +778,7 @@ fn negative_earnings_and_missing_denominators_are_named_not_passes() -> TestResu
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert!(
+    check!(
         matches!(&full.no_growth.value_per_share,NumericValue::Missing(reason) if reason.contains("diluted shares"))
     );
     Ok(())
@@ -826,11 +831,11 @@ fn explicit_different_class_claims_scale_each_security_value() -> TestResult {
         .find(|row| row.ticker == "SYN.B")
         .and_then(|row| row.no_growth.value_per_share.amount())
         .ok_or("class B value missing")?;
-    assert_eq!(
+    check_eq!(
         value_b.checked_div(value_a).ok_or("class ratio division")?,
         Decimal::new(5, 1)
     );
-    assert!(
+    check!(
         !output
             .iter()
             .find(|row| row.ticker == "SYN.B")
@@ -868,11 +873,11 @@ fn certainty_tier_caps_follow_policy_at_exact_boundaries() -> TestResult {
             tier,
             &policy,
         )?;
-        assert_eq!(
+        check_eq!(
             lens.trigger_price,
             NumericValue::Amount(cap.checked_mul(value).ok_or("trigger overflow")?)
         );
-        assert!(matches!(lens.remaining_cushion, NumericValue::Amount(_)));
+        check!(matches!(lens.remaining_cushion, NumericValue::Amount(_)));
     }
     Ok(())
 }
@@ -919,15 +924,15 @@ fn policy_minimum_allows_a_no_growth_only_window_without_fake_growth() -> TestRe
         .iter()
         .find(|item| item.ticker == "FULL")
         .ok_or("FULL absent")?;
-    assert!(matches!(
+    check!(matches!(
         row.no_growth.value_per_share,
         NumericValue::Amount(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         row.growth.value_per_share,
         NumericValue::Missing(_)
     ));
-    assert!(
+    check!(
         row.complete,
         "policy minimum/target, current price and usable no-growth value should qualify the numeric lane"
     );
@@ -983,19 +988,19 @@ fn zero_or_negative_historic_revenue_does_not_erase_other_metrics() -> TestResul
             .iter()
             .find(|row| row.ticker == "FULL")
             .ok_or("FULL result absent")?;
-        assert!(matches!(
+        check!(matches!(
             full.normalized_operating_income,
             NumericValue::Amount(_)
         ));
-        assert!(matches!(
+        check!(matches!(
             full.no_growth.value_per_share,
             NumericValue::Amount(_)
         ));
-        assert!(matches!(
+        check!(matches!(
             full.growth.value_per_share,
             NumericValue::Missing(ref reason) if reason.contains("positive real revenue endpoints")
         ));
-        assert!(
+        check!(
             !full
                 .gaps
                 .iter()
@@ -1006,7 +1011,7 @@ fn zero_or_negative_historic_revenue_does_not_erase_other_metrics() -> TestResul
             .iter()
             .find(|row| row.ticker == "FULL")
             .ok_or("legacy FULL metrics absent")?;
-        assert!(
+        check!(
             legacy_full
                 .gaps
                 .iter()
@@ -1068,21 +1073,21 @@ fn valid_sector_lens_is_not_blocked_by_missing_standard_lenses() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL result absent")?;
-    assert!(full.simple_sector_value);
-    assert!(matches!(full.sector_value, NumericValue::Amount(value) if value > Decimal::ZERO));
-    assert!(matches!(
+    check!(full.simple_sector_value);
+    check!(matches!(full.sector_value, NumericValue::Amount(value) if value > Decimal::ZERO));
+    check!(matches!(
         full.no_growth.value_per_share,
         NumericValue::Missing(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.growth.value_per_share,
         NumericValue::Missing(_)
     ));
-    assert!(
+    check!(
         full.complete,
         "the valid active sector lens should qualify this numeric lane"
     );
-    assert!(
+    check!(
         !full
             .gaps
             .iter()
@@ -1093,7 +1098,7 @@ fn valid_sector_lens_is_not_blocked_by_missing_standard_lenses() -> TestResult {
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("legacy FULL metrics absent")?;
-    assert!(
+    check!(
         legacy_full
             .gaps
             .iter()
@@ -1123,13 +1128,13 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL metrics absent")?;
-    assert!(
+    check!(
         !baseline_full
             .gaps
             .iter()
             .any(|gap| gap.contains("quote currency is unknown or mismatched"))
     );
-    assert!(matches!(
+    check!(matches!(
         baseline_full.anchors.cycle_average_pe,
         NumericValue::Amount(_)
     ));
@@ -1154,14 +1159,14 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
             .iter()
             .find(|row| row.ticker == "FULL")
             .ok_or("FULL metrics absent")?;
-        assert!(full.gaps.iter().any(|gap| {
+        check!(full.gaps.iter().any(|gap| {
             gap.contains("quote currency is unknown or mismatched") && gap.contains("USD per share")
         }));
-        assert!(matches!(
+        check!(matches!(
             full.no_growth.remaining_cushion,
             NumericValue::Missing(_)
         ));
-        assert!(matches!(
+        check!(matches!(
             full.anchors.cycle_average_pe,
             NumericValue::Missing(_)
         ));
@@ -1170,23 +1175,23 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
             .iter()
             .find(|row| row.ticker == "FULL")
             .ok_or("0.2.2 FULL metrics absent")?;
-        assert!(matches!(
+        check!(matches!(
             version_022_full.anchors.cycle_average_pe,
             NumericValue::NotApplicable(_)
         ));
-        assert!(version_022_full.anchors.earnings_yield.is_none());
+        check!(version_022_full.anchors.earnings_yield.is_none());
         let legacy_metrics = screener::numeric::screen_legacy(&snapshot, &policy)?;
         let legacy_full = legacy_metrics
             .iter()
             .find(|row| row.ticker == "FULL")
             .ok_or("legacy FULL metrics absent")?;
-        assert!(
+        check!(
             !legacy_full
                 .gaps
                 .iter()
                 .any(|gap| gap.contains("quote currency is unknown or mismatched"))
         );
-        assert!(matches!(
+        check!(matches!(
             legacy_full.anchors.cycle_average_pe,
             NumericValue::Amount(_)
         ));
@@ -1204,7 +1209,7 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
             .iter()
             .find(|company| company.ticker == "FULL")
             .ok_or("legacy FULL decision absent")?;
-        assert!(matches!(legacy_company.price, NumericValue::Amount(_)));
+        check!(matches!(legacy_company.price, NumericValue::Amount(_)));
         let run = decision::build_run(
             &sha256(&bytes),
             &snapshot,
@@ -1219,12 +1224,12 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
             .iter()
             .find(|company| company.ticker == "FULL")
             .ok_or("FULL decision absent")?;
-        assert_eq!(company.status, Status::DataIncomplete);
-        assert!(
+        check_eq!(company.status, Status::DataIncomplete);
+        check!(
             matches!(company.price, NumericValue::Missing(ref reason) if reason.contains("quote currency"))
         );
-        assert!(company.choices.iter().all(|choice| !choice.eligible));
-        assert_eq!(
+        check!(company.choices.iter().all(|choice| !choice.eligible));
+        check_eq!(
             screener::report::coverage(&snapshot).members_with_price,
             screener::report::coverage(&base).members_with_price,
             "quote coverage counts stored quotes independently of valuation eligibility"
@@ -1259,11 +1264,11 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
             .iter()
             .find(|company| company.ticker == "FULL")
             .ok_or("FULL decision absent")?;
-        assert!(matches!(
+        check!(matches!(
             company.price,
             NumericValue::Missing(ref reason) if reason.contains("positive current price")
         ));
-        assert!(company.choices.iter().all(|choice| !choice.eligible));
+        check!(company.choices.iter().all(|choice| !choice.eligible));
     }
 
     // Reverse mismatch: USD quote with CAD statements must not make CAD
@@ -1289,16 +1294,16 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL metrics absent")?;
-    assert!(
+    check!(
         full.gaps
             .iter()
             .any(|gap| gap.contains("reporting currency"))
     );
-    assert!(matches!(
+    check!(matches!(
         full.no_growth.value_per_share,
         NumericValue::Missing(_)
     ));
-    assert!(matches!(
+    check!(matches!(
         full.anchors.cycle_average_pe,
         NumericValue::Missing(_)
     ));
@@ -1316,11 +1321,11 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("FULL decision absent")?;
-    assert!(matches!(
+    check!(matches!(
         company.price,
         NumericValue::Missing(ref reason) if reason.contains("annual valuation currency")
     ));
-    assert!(
+    check!(
         !company
             .reasons
             .iter()
@@ -1351,14 +1356,14 @@ fn price_unit_must_match_usd_valuation_before_comparison_or_anchors() -> TestRes
         .iter()
         .find(|company| company.ticker == "FULL")
         .ok_or("FULL decision absent")?;
-    assert!(matches!(company.price, NumericValue::Amount(_)));
-    assert!(
+    check!(matches!(company.price, NumericValue::Amount(_)));
+    check!(
         company
             .reasons
             .iter()
             .any(|reason| reason.contains("history"))
     );
-    assert!(
+    check!(
         !company
             .reasons
             .iter()
@@ -1446,17 +1451,17 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL SEC metrics absent")?;
-    assert!(
+    check!(
         !usd_full
             .gaps
             .iter()
             .any(|gap| gap.contains("reporting currency"))
     );
-    assert!(matches!(
+    check!(matches!(
         usd_full.no_growth.value_per_share,
         NumericValue::Amount(_)
     ));
-    assert!(
+    check!(
         usd_full
             .derivations
             .iter()
@@ -1465,10 +1470,11 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
                 .source_paths
                 .contains(&format!("/issuers/{issuer_id}/sec_annuals")))
     );
-    assert!(usd_full.derivations.iter().any(|derivation| {
+    check!(usd_full.derivations.iter().any(|derivation| {
         derivation
             .source_paths
-            .contains(&format!("/securities/FULL/price"))
+            .iter()
+            .any(|path| path == "/securities/FULL/price")
     }));
 
     let mut positive_finance_lease = base.clone();
@@ -1499,7 +1505,7 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL metrics absent in positive lease case")?;
-    assert!(matches!(
+    check!(matches!(
         lease_full.no_growth.value_per_share,
         NumericValue::Missing(ref reason)
             if reason.contains("financeLeasesOutsideDebt unavailable")
@@ -1517,11 +1523,11 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL unknown split metrics absent")?;
-    assert!(matches!(
+    check!(matches!(
         unknown_split_full.no_growth.value_per_share,
         NumericValue::Missing(_)
     ));
-    assert!(
+    check!(
         unknown_split_full
             .gaps
             .iter()
@@ -1546,7 +1552,7 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL incomplete split metrics absent")?;
-    assert!(matches!(
+    check!(matches!(
         incomplete_split_full.no_growth.value_per_share,
         NumericValue::Missing(_)
     ));
@@ -1570,13 +1576,13 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL CAD metrics absent")?;
-    assert!(
+    check!(
         cad_full
             .gaps
             .iter()
             .any(|gap| gap.contains("reporting currency"))
     );
-    assert!(matches!(
+    check!(matches!(
         cad_full.no_growth.value_per_share,
         NumericValue::Missing(_)
     ));
@@ -1594,17 +1600,21 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .max_by_key(|(_, annual)| annual.period_end.as_str())
         .map(|(index, _)| index)
         .ok_or("SEC annual rows absent")?;
-    issuer.sec_annuals[latest_index].fiscal_year = None;
+    issuer
+        .sec_annuals
+        .get_mut(latest_index)
+        .ok_or_else(|| std::io::Error::other("missing sec_annuals"))?
+        .fiscal_year = None;
     let unknown_metrics = screen(&unknown_latest, &policy)?;
     let unknown_full = unknown_metrics
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL unknown-latest metrics absent")?;
-    assert!(matches!(
+    check!(matches!(
         &unknown_full.no_growth.value_per_share,
         NumericValue::Missing(reason) if reason.contains("latest SEC annual period") && reason.contains("no earlier period is substituted")
     ));
-    assert!(
+    check!(
         unknown_full
             .gaps
             .iter()
@@ -1633,7 +1643,7 @@ fn sec_basis_uses_sec_currency_and_provenance_and_withholds_unmapped_latest_peri
         .iter()
         .find(|row| row.ticker == "FULL")
         .ok_or("FULL missing-period metrics absent")?;
-    assert!(matches!(
+    check!(matches!(
         &absent_full.no_growth.value_per_share,
         NumericValue::Missing(reason) if reason.contains("2026-09-26") && reason.contains("no unique mapped record")
     ));
@@ -1753,16 +1763,16 @@ fn same_accession_share_change_is_informational_and_does_not_unlock_price_value(
         .iter()
         .find(|result| result.ticker == "FULL")
         .ok_or("FULL metrics absent")?;
-    assert_eq!(
+    check_eq!(
         full.same_accession_one_year_share_change,
         Some(Decimal::new(2, 1))
     );
-    assert!(matches!(
+    check!(matches!(
         full.no_growth.value_per_share,
         NumericValue::Missing(_)
     ));
-    assert!(!full.complete);
-    assert!(full.derivations.iter().any(|derivation| {
+    check!(!full.complete);
+    check!(full.derivations.iter().any(|derivation| {
         derivation.output == "same_accession_one_year_share_change"
             && derivation.fiscal_periods
                 == vec![prior_period_end.clone(), latest_period_end.clone()]
@@ -1789,8 +1799,8 @@ fn same_accession_share_change_is_informational_and_does_not_unlock_price_value(
         .iter()
         .find(|result| result.ticker == "FULL")
         .ok_or("archived FULL metrics absent")?;
-    assert_eq!(archived_full.same_accession_one_year_share_change, None);
-    assert!(
+    check_eq!(archived_full.same_accession_one_year_share_change, None);
+    check!(
         !archived_full
             .derivations
             .iter()
@@ -1829,7 +1839,7 @@ fn nonpositive_book_never_passes_a_price_to_book_anchor() -> TestResult {
             .find(|i| i.id == issuer_id)
             .and_then(|i| i.annuals.last_mut())
             .ok_or("annual")?;
-        assert!(
+        check!(
             latest
                 .fields
                 .get("netIncome")
@@ -1846,7 +1856,7 @@ fn nonpositive_book_never_passes_a_price_to_book_anchor() -> TestResult {
             .into_iter()
             .find(|r| r.ticker == "FULL")
             .ok_or("result")?;
-        assert!(matches!(
+        check!(matches!(
             full.anchors.pe_times_book,
             NumericValue::NotApplicable(_)
         ));

@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::fs;
 
 use screener::archive::{Archive, ArtifactKind};
@@ -22,23 +27,23 @@ fn versions_are_immutable_and_current_selection_pins_the_version()
         Some(&fingerprint_b),
         b"answer B",
     )?;
-    assert_ne!(first.hash, second.hash);
-    assert_eq!(
+    check_ne!(first.hash, second.hash);
+    check_eq!(
         archive.current(ArtifactKind::Answer, "issuer:1/light")?,
         Some(first.clone())
     );
-    assert!(Archive::is_fresh(&first, &fingerprint_a)?);
-    assert!(!Archive::is_fresh(&first, &fingerprint_b)?);
+    check!(Archive::is_fresh(&first, &fingerprint_a)?);
+    check!(!Archive::is_fresh(&first, &fingerprint_b)?);
     archive.select_current_version(ArtifactKind::Answer, "issuer:1/light", second.version)?;
-    assert_eq!(
+    check_eq!(
         archive.current(ArtifactKind::Answer, "issuer:1/light")?,
         Some(second.clone())
     );
-    assert_eq!(archive.read(&first)?, b"answer A");
-    assert_eq!(archive.read(&second)?, b"answer B");
-    assert_eq!(archive.get_by_hash(&first.hash)?, b"answer A");
-    assert_eq!(archive.get_by_hash(&second.hash)?, b"answer B");
-    assert_eq!(
+    check_eq!(archive.read(&first)?, b"answer A");
+    check_eq!(archive.read(&second)?, b"answer B");
+    check_eq!(archive.get_by_hash(&first.hash)?, b"answer A");
+    check_eq!(archive.get_by_hash(&second.hash)?, b"answer B");
+    check_eq!(
         archive.versions(ArtifactKind::Answer, "issuer:1/light")?,
         vec![first, second]
     );
@@ -53,7 +58,7 @@ fn current_prefix_is_stable_and_read_only_open_does_not_mutate()
     let first = archive.put_and_select(ArtifactKind::Run, "snapshot:1/run:1", None, b"run one")?;
     let second = archive.put(ArtifactKind::Run, "snapshot:1/run:1", None, b"run one v2")?;
     archive.put_and_select(ArtifactKind::Run, "snapshot:1/run:2", None, b"run two")?;
-    assert_eq!(
+    check_eq!(
         archive
             .current_prefix(ArtifactKind::Run, "snapshot:1/")?
             .len(),
@@ -63,38 +68,38 @@ fn current_prefix_is_stable_and_read_only_open_does_not_mutate()
     let index = directory.path().join("archive/index.sqlite3");
     let before = fs::metadata(&index)?.len();
     let mut readonly = Archive::open_read_only(directory.path())?;
-    assert_eq!(
+    check_eq!(
         readonly.current(ArtifactKind::Run, &first.key)?,
         Some(first.clone())
     );
     let objects = directory.path().join("archive/objects");
     let rejected_object = objects.join(screener::model::sha256(b"new object"));
-    assert!(
+    check!(
         readonly
             .put(ArtifactKind::Run, "snapshot:1/new", None, b"new object")
             .is_err()
     );
-    assert!(
+    check!(
         readonly
             .put_and_select(ArtifactKind::Run, "snapshot:1/new", None, b"new object")
             .is_err()
     );
-    assert!(
+    check!(
         readonly
             .select_current(ArtifactKind::Run, &first.key, &second.hash)
             .is_err()
     );
-    assert!(
+    check!(
         readonly
             .select_current_version(ArtifactKind::Run, &first.key, second.version)
             .is_err()
     );
-    assert_eq!(
+    check_eq!(
         readonly.current(ArtifactKind::Run, &first.key)?,
         Some(first.clone())
     );
-    assert!(!rejected_object.exists());
-    assert_eq!(fs::metadata(index)?.len(), before);
+    check!(!rejected_object.exists());
+    check_eq!(fs::metadata(index)?.len(), before);
     Ok(())
 }
 
@@ -109,7 +114,7 @@ fn archive_enforces_foreign_key_on_current_artifacts() -> Result<(), Box<dyn std
         "INSERT INTO current_artifacts(kind, artifact_key, version) VALUES ('run', 'missing/key', 1)",
         [],
     );
-    assert!(orphan.is_err());
+    check!(orphan.is_err());
     Ok(())
 }
 
@@ -123,9 +128,9 @@ fn read_only_open_refuses_wal_without_creating_shared_memory()
     connection.pragma_update(None, "journal_mode", "WAL")?;
     connection.close().map_err(|(_, error)| error)?;
     let before = fs::metadata(&index)?.len();
-    assert!(Archive::open_read_only(directory.path()).is_err());
-    assert_eq!(fs::metadata(index)?.len(), before);
-    assert!(!directory.path().join("archive/index.sqlite3-shm").exists());
+    check!(Archive::open_read_only(directory.path()).is_err());
+    check_eq!(fs::metadata(index)?.len(), before);
+    check!(!directory.path().join("archive/index.sqlite3-shm").exists());
     Ok(())
 }
 
@@ -146,7 +151,7 @@ fn tampered_object_is_rejected_on_read() -> Result<(), Box<dyn std::error::Error
         fs::set_permissions(&object_path, fs::Permissions::from_mode(0o600))?;
     }
     fs::write(&object_path, b"corrupted payload")?;
-    assert!(archive.read(&stored).is_err());
-    assert!(archive.get_by_hash(&stored.hash).is_err());
+    check!(archive.read(&stored).is_err());
+    check!(archive.get_by_hash(&stored.hash).is_err());
     Ok(())
 }

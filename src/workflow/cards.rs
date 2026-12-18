@@ -529,240 +529,6 @@ fn annual_filing_for_source<'a>(
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::super::RegisteredPack;
-    use super::{
-        annual_doc_for_source, answer_artifact_key, deep4_light_hash_matches,
-        deep4_policy_matches_run, proxy_sources_match,
-    };
-    use crate::Part;
-    use screener::ENGINE_VERSION;
-    use screener::{
-        model::{Dataset, FilingEvidence, PayloadRef},
-        research::{EvidencePack, PackSource},
-    };
-    use std::collections::BTreeMap;
-
-    #[test]
-    fn answer_context_marker_matches_run_version() {
-        assert_eq!(
-            super::answer_context_marker(ENGINE_VERSION),
-            Some(ENGINE_VERSION)
-        );
-        assert_eq!(super::answer_context_marker("0.2.2"), None);
-        assert_eq!(super::answer_context_marker("0.2.3"), Some("0.2.3"));
-        assert_eq!(super::answer_context_marker("0.2.4"), Some("0.2.4"));
-    }
-
-    #[test]
-    fn current_light_answer_precedes_legacy_fallback() {
-        assert_eq!(
-            super::prefer_current_light_hash(vec![
-                (false, "legacy-fail".into()),
-                (true, "current-pass".into()),
-            ]),
-            Some("current-pass".into())
-        );
-        assert_eq!(
-            super::prefer_current_light_hash(vec![(false, "legacy-fail".into())]),
-            Some("legacy-fail".into())
-        );
-    }
-
-    #[test]
-    fn proxy_answers_require_the_captured_reference_and_hash() {
-        let payload = PayloadRef {
-            hash: "fixture-hash".into(),
-            source: "synthetic:sec/Archives/edgar/data/1/000000000126000010/proxy.htm".into(),
-            dataset: Dataset::Proxy,
-            subject: Some("cik:0000000001".into()),
-            retrieved_at: "2026-03-01T00:00:00Z".into(),
-            bytes: 1,
-        };
-        let capture = (&payload, "0000000001-26-000010/proxy.htm".into());
-        let mut source = PackSource {
-            kind: "proxy".into(),
-            reference: "0000000001-26-000020/other-proxy.htm".into(),
-            hash: payload.hash.clone(),
-        };
-        assert!(!proxy_sources_match(&[source.clone()], Some(&capture)));
-        source.reference = capture.1.clone();
-        assert!(proxy_sources_match(&[source.clone()], Some(&capture)));
-        source.hash = "other-hash".into();
-        assert!(!proxy_sources_match(&[source], Some(&capture)));
-    }
-
-    #[test]
-    fn current_deep_answer_keys_keep_dual_class_results_separate() {
-        let pack_for = |ticker: &str, snapshot: &str, policy: &str, light: Option<&str>| {
-            let mut computed_facts = BTreeMap::from([
-                ("security_ticker".into(), ticker.into()),
-                ("screening_policy_hash".into(), policy.into()),
-            ]);
-            if let Some(hash) = light {
-                computed_facts.insert("light_answer_hash".into(), hash.into());
-            }
-            RegisteredPack {
-                snapshot: snapshot.into(),
-                stamp: "filing-1".into(),
-                part: Part::Deep4,
-                audit: false,
-                pack: EvidencePack {
-                    schema_version: 1,
-                    registry_version: "registry-1".into(),
-                    registry_hash: "0".repeat(64),
-                    stage: "deep".into(),
-                    subject_id: "issuer-1".into(),
-                    filing_id: "filing-1".into(),
-                    filing_hash: "0".repeat(64),
-                    source_refs: Vec::new(),
-                    owner_inputs: BTreeMap::new(),
-                    scope_filters: vec![3],
-                    sections: Vec::new(),
-                    computed_facts,
-                    raised_flags: Vec::new(),
-                    extraction_gaps: Vec::new(),
-                    questions: Vec::new(),
-                    hash: "0".repeat(64),
-                },
-            }
-        };
-        let class_a = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
-        let class_b = pack_for("DUAL.B", "snapshot-1", "policy-1", Some("light-a"));
-        let current_a = answer_artifact_key(&class_a, true);
-        let current_b = answer_artifact_key(&class_b, true);
-        assert!(current_a.is_ok());
-        assert!(current_b.is_ok());
-        assert_ne!(current_a.ok(), current_b.ok());
-        let old_policy = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
-        let new_policy = pack_for("DUAL.A", "snapshot-1", "policy-2", Some("light-a"));
-        assert_ne!(
-            answer_artifact_key(&old_policy, true).ok(),
-            answer_artifact_key(&new_policy, true).ok()
-        );
-        let old_snapshot = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
-        let new_snapshot = pack_for("DUAL.A", "snapshot-2", "policy-1", Some("light-a"));
-        assert_ne!(
-            answer_artifact_key(&old_snapshot, true).ok(),
-            answer_artifact_key(&new_snapshot, true).ok()
-        );
-        let legacy_a = answer_artifact_key(&class_a, false);
-        let legacy_b = answer_artifact_key(&class_b, false);
-        assert_eq!(legacy_a.ok(), legacy_b.ok());
-        assert!(!deep4_policy_matches_run(
-            Part::Deep4,
-            true,
-            Some("policy-1"),
-            "policy-2"
-        ));
-        assert!(deep4_policy_matches_run(
-            Part::Deep4,
-            true,
-            Some("policy-2"),
-            "policy-2"
-        ));
-        assert!(deep4_policy_matches_run(
-            Part::Deep4,
-            false,
-            None,
-            "policy-2"
-        ));
-        assert_ne!(
-            answer_artifact_key(
-                &pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a")),
-                true
-            )
-            .ok(),
-            answer_artifact_key(
-                &pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-b")),
-                true
-            )
-            .ok()
-        );
-        let mut owner_changed = class_a;
-        owner_changed
-            .pack
-            .owner_inputs
-            .insert("owner_question".into(), "new owner answer".into());
-        assert_ne!(
-            answer_artifact_key(&owner_changed, true).ok(),
-            answer_artifact_key(
-                &pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a")),
-                true
-            )
-            .ok()
-        );
-        let mut risk_a = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
-        let mut risk_b = pack_for("DUAL.B", "snapshot-1", "policy-1", Some("light-a"));
-        risk_a.part = Part::Deep5;
-        risk_b.part = Part::Deep5;
-        risk_a.pack.raised_flags = vec!["current flag".into()];
-        risk_b.pack.raised_flags = vec!["different current flag".into()];
-        assert_ne!(
-            answer_artifact_key(&risk_a, true).ok(),
-            answer_artifact_key(&risk_b, true).ok()
-        );
-        let mut light_a = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
-        let mut light_b = pack_for("DUAL.B", "snapshot-1", "policy-1", Some("light-a"));
-        light_a.part = Part::Light;
-        light_b.part = Part::Light;
-        light_a.pack.stage = "light".into();
-        light_b.pack.stage = "light".into();
-        light_a.pack.raised_flags = vec!["class A price flag".into()];
-        light_b.pack.raised_flags = vec!["class B price flag".into()];
-        assert_ne!(
-            answer_artifact_key(&light_a, true).ok(),
-            answer_artifact_key(&light_b, true).ok()
-        );
-        assert!(!deep4_light_hash_matches(
-            Some("light-a"),
-            Some("light-b"),
-            false
-        ));
-        assert!(deep4_light_hash_matches(
-            Some("light-a"),
-            Some("light-a"),
-            false
-        ));
-        assert!(!deep4_light_hash_matches(None, None, false));
-        assert!(deep4_light_hash_matches(None, None, true));
-    }
-
-    #[test]
-    fn captured_amendment_controls_annual_pack_label() {
-        let filings = vec![
-            FilingEvidence {
-                form: "10-K".into(),
-                accession: "0000000001-26-000010".into(),
-                filing_date: "2026-02-01".into(),
-                report_date: None,
-                primary_document: "annual.htm".into(),
-                items: None,
-                amended_annual: false,
-                non_reliance: false,
-            },
-            FilingEvidence {
-                form: "10-K/A".into(),
-                accession: "0000000001-26-000020".into(),
-                filing_date: "2026-02-01".into(),
-                report_date: None,
-                primary_document: "amended.htm".into(),
-                items: None,
-                amended_annual: true,
-                non_reliance: false,
-            },
-        ];
-        assert_eq!(
-            annual_doc_for_source(
-                "https://www.sec.gov/Archives/edgar/data/1/000000000126000020/amended.htm",
-                &filings
-            ),
-            Some("0000000001-26-000020/amended.htm".into())
-        );
-    }
-}
-
 pub(super) fn ingest(root: &Path, store: &Store, id: &str, path: &Path) -> Result<()> {
     let mut a = Archive::open(root)?;
     let saved = get_run(&a, id)?;
@@ -1168,4 +934,238 @@ pub(super) fn coverage(a: &Archive, id: &str) -> Result<()> {
         obj.insert("light_session_usage".into(),serde_json::json!({"cards_with_recorded_usage":observed,"input_tokens":input_tokens,"output_tokens":output_tokens}));
     }
     emit(&format!("{}\n", serde_json::to_string(&counters)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::RegisteredPack;
+    use super::{
+        annual_doc_for_source, answer_artifact_key, deep4_light_hash_matches,
+        deep4_policy_matches_run, proxy_sources_match,
+    };
+    use crate::Part;
+    use screener::ENGINE_VERSION;
+    use screener::{
+        model::{Dataset, FilingEvidence, PayloadRef},
+        research::{EvidencePack, PackSource},
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn answer_context_marker_matches_run_version() {
+        assert_eq!(
+            super::answer_context_marker(ENGINE_VERSION),
+            Some(ENGINE_VERSION)
+        );
+        assert_eq!(super::answer_context_marker("0.2.2"), None);
+        assert_eq!(super::answer_context_marker("0.2.3"), Some("0.2.3"));
+        assert_eq!(super::answer_context_marker("0.2.4"), Some("0.2.4"));
+    }
+
+    #[test]
+    fn current_light_answer_precedes_legacy_fallback() {
+        assert_eq!(
+            super::prefer_current_light_hash(vec![
+                (false, "legacy-fail".into()),
+                (true, "current-pass".into()),
+            ]),
+            Some("current-pass".into())
+        );
+        assert_eq!(
+            super::prefer_current_light_hash(vec![(false, "legacy-fail".into())]),
+            Some("legacy-fail".into())
+        );
+    }
+
+    #[test]
+    fn proxy_answers_require_the_captured_reference_and_hash() {
+        let payload = PayloadRef {
+            hash: "fixture-hash".into(),
+            source: "synthetic:sec/Archives/edgar/data/1/000000000126000010/proxy.htm".into(),
+            dataset: Dataset::Proxy,
+            subject: Some("cik:0000000001".into()),
+            retrieved_at: "2026-03-01T00:00:00Z".into(),
+            bytes: 1,
+        };
+        let capture = (&payload, "0000000001-26-000010/proxy.htm".into());
+        let mut source = PackSource {
+            kind: "proxy".into(),
+            reference: "0000000001-26-000020/other-proxy.htm".into(),
+            hash: payload.hash.clone(),
+        };
+        assert!(!proxy_sources_match(&[source.clone()], Some(&capture)));
+        source.reference = capture.1.clone();
+        assert!(proxy_sources_match(&[source.clone()], Some(&capture)));
+        source.hash = "other-hash".into();
+        assert!(!proxy_sources_match(&[source], Some(&capture)));
+    }
+
+    #[test]
+    fn current_deep_answer_keys_keep_dual_class_results_separate() {
+        let pack_for = |ticker: &str, snapshot: &str, policy: &str, light: Option<&str>| {
+            let mut computed_facts = BTreeMap::from([
+                ("security_ticker".into(), ticker.into()),
+                ("screening_policy_hash".into(), policy.into()),
+            ]);
+            if let Some(hash) = light {
+                computed_facts.insert("light_answer_hash".into(), hash.into());
+            }
+            RegisteredPack {
+                snapshot: snapshot.into(),
+                stamp: "filing-1".into(),
+                part: Part::Deep4,
+                audit: false,
+                pack: EvidencePack {
+                    schema_version: 1,
+                    registry_version: "registry-1".into(),
+                    registry_hash: "0".repeat(64),
+                    stage: "deep".into(),
+                    subject_id: "issuer-1".into(),
+                    filing_id: "filing-1".into(),
+                    filing_hash: "0".repeat(64),
+                    source_refs: Vec::new(),
+                    owner_inputs: BTreeMap::new(),
+                    scope_filters: vec![3],
+                    sections: Vec::new(),
+                    computed_facts,
+                    raised_flags: Vec::new(),
+                    extraction_gaps: Vec::new(),
+                    questions: Vec::new(),
+                    hash: "0".repeat(64),
+                },
+            }
+        };
+        let class_a = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
+        let class_b = pack_for("DUAL.B", "snapshot-1", "policy-1", Some("light-a"));
+        let current_a = answer_artifact_key(&class_a, true);
+        let current_b = answer_artifact_key(&class_b, true);
+        assert!(current_a.is_ok());
+        assert!(current_b.is_ok());
+        assert_ne!(current_a.ok(), current_b.ok());
+        let old_policy = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
+        let new_policy = pack_for("DUAL.A", "snapshot-1", "policy-2", Some("light-a"));
+        assert_ne!(
+            answer_artifact_key(&old_policy, true).ok(),
+            answer_artifact_key(&new_policy, true).ok()
+        );
+        let old_snapshot = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
+        let new_snapshot = pack_for("DUAL.A", "snapshot-2", "policy-1", Some("light-a"));
+        assert_ne!(
+            answer_artifact_key(&old_snapshot, true).ok(),
+            answer_artifact_key(&new_snapshot, true).ok()
+        );
+        let legacy_a = answer_artifact_key(&class_a, false);
+        let legacy_b = answer_artifact_key(&class_b, false);
+        assert_eq!(legacy_a.ok(), legacy_b.ok());
+        assert!(!deep4_policy_matches_run(
+            Part::Deep4,
+            true,
+            Some("policy-1"),
+            "policy-2"
+        ));
+        assert!(deep4_policy_matches_run(
+            Part::Deep4,
+            true,
+            Some("policy-2"),
+            "policy-2"
+        ));
+        assert!(deep4_policy_matches_run(
+            Part::Deep4,
+            false,
+            None,
+            "policy-2"
+        ));
+        assert_ne!(
+            answer_artifact_key(
+                &pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a")),
+                true
+            )
+            .ok(),
+            answer_artifact_key(
+                &pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-b")),
+                true
+            )
+            .ok()
+        );
+        let mut owner_changed = class_a;
+        owner_changed
+            .pack
+            .owner_inputs
+            .insert("owner_question".into(), "new owner answer".into());
+        assert_ne!(
+            answer_artifact_key(&owner_changed, true).ok(),
+            answer_artifact_key(
+                &pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a")),
+                true
+            )
+            .ok()
+        );
+        let mut risk_a = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
+        let mut risk_b = pack_for("DUAL.B", "snapshot-1", "policy-1", Some("light-a"));
+        risk_a.part = Part::Deep5;
+        risk_b.part = Part::Deep5;
+        risk_a.pack.raised_flags = vec!["current flag".into()];
+        risk_b.pack.raised_flags = vec!["different current flag".into()];
+        assert_ne!(
+            answer_artifact_key(&risk_a, true).ok(),
+            answer_artifact_key(&risk_b, true).ok()
+        );
+        let mut light_a = pack_for("DUAL.A", "snapshot-1", "policy-1", Some("light-a"));
+        let mut light_b = pack_for("DUAL.B", "snapshot-1", "policy-1", Some("light-a"));
+        light_a.part = Part::Light;
+        light_b.part = Part::Light;
+        light_a.pack.stage = "light".into();
+        light_b.pack.stage = "light".into();
+        light_a.pack.raised_flags = vec!["class A price flag".into()];
+        light_b.pack.raised_flags = vec!["class B price flag".into()];
+        assert_ne!(
+            answer_artifact_key(&light_a, true).ok(),
+            answer_artifact_key(&light_b, true).ok()
+        );
+        assert!(!deep4_light_hash_matches(
+            Some("light-a"),
+            Some("light-b"),
+            false
+        ));
+        assert!(deep4_light_hash_matches(
+            Some("light-a"),
+            Some("light-a"),
+            false
+        ));
+        assert!(!deep4_light_hash_matches(None, None, false));
+        assert!(deep4_light_hash_matches(None, None, true));
+    }
+
+    #[test]
+    fn captured_amendment_controls_annual_pack_label() {
+        let filings = vec![
+            FilingEvidence {
+                form: "10-K".into(),
+                accession: "0000000001-26-000010".into(),
+                filing_date: "2026-02-01".into(),
+                report_date: None,
+                primary_document: "annual.htm".into(),
+                items: None,
+                amended_annual: false,
+                non_reliance: false,
+            },
+            FilingEvidence {
+                form: "10-K/A".into(),
+                accession: "0000000001-26-000020".into(),
+                filing_date: "2026-02-01".into(),
+                report_date: None,
+                primary_document: "amended.htm".into(),
+                items: None,
+                amended_annual: true,
+                non_reliance: false,
+            },
+        ];
+        assert_eq!(
+            annual_doc_for_source(
+                "https://www.sec.gov/Archives/edgar/data/1/000000000126000020/amended.htm",
+                &filings
+            ),
+            Some("0000000001-26-000020/amended.htm".into())
+        );
+    }
 }

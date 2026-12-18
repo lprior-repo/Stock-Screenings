@@ -1,5 +1,10 @@
 //! Bulk discovery independent of the investment universe. A CIK identifies a
 //! registrant, not necessarily an operating company or a tradable security.
+#[cfg(test)]
+#[macro_use]
+#[path = "../../tests/support/checks.rs"]
+mod test_checks;
+
 #[path = "us_archive/batch.rs"]
 mod batch;
 #[path = "us_archive/integrity.rs"]
@@ -1019,11 +1024,11 @@ mod tests {
         )?;
         index(&path, &sub, &facts, "2025-01-02", "2025-01-02", false)?;
         let db = Connection::open(path)?;
-        assert_eq!(
+        check_eq!(
             db.query_row("select count(*) from issuers", [], |r| r.get::<_, i64>(0))?,
             2
         );
-        assert_eq!(
+        check_eq!(
             db.query_row(
                 "select count(*) from jobs join issuers using(cik)",
                 [],
@@ -1031,9 +1036,9 @@ mod tests {
             )?,
             1
         );
-        assert!(add_member(&db,"CIK0000000001-submissions-002.json",br#"{"form":["8-K"],"accessionNumber":[],"filingDate":[],"primaryDocument":[],"items":[]}"#,"2025-01-01","2026-01-01",false).is_err());
+        check!(add_member(&db,"CIK0000000001-submissions-002.json",br#"{"form":["8-K"],"accessionNumber":[],"filingDate":[],"primaryDocument":[],"items":[]}"#,"2025-01-01","2026-01-01",false).is_err());
         let lock = worker_lease(&dir.join("db"))?;
-        assert!(worker_lease(&dir.join("db")).is_err());
+        check!(worker_lease(&dir.join("db")).is_err());
         drop(lock);
         let window = || Selection {
             form: vec!["10-K".into(), "8-K/A".into()],
@@ -1044,8 +1049,8 @@ mod tests {
             limit: 10,
             retry: false,
         };
-        assert_eq!(select_jobs(&db, window())?.len(), 1);
-        assert!(
+        check_eq!(select_jobs(&db, window())?.len(), 1);
+        check!(
             select_jobs(
                 &db,
                 Selection {
@@ -1055,7 +1060,7 @@ mod tests {
             )
             .is_err()
         );
-        assert!(
+        check!(
             select_jobs(
                 &db,
                 Selection {
@@ -1065,7 +1070,7 @@ mod tests {
             )?
             .is_empty()
         );
-        assert!(
+        check!(
             select_jobs(
                 &db,
                 Selection {
@@ -1087,22 +1092,22 @@ mod tests {
         let manifest = dir.join("manifest.jsonl");
         verify(&db, dir, Some(&manifest))?;
         let row: serde_json::Value = serde_json::from_slice(&fs::read(&manifest)?)?;
-        assert_eq!(row.get("cik"), Some(&json!("0000000001")));
-        assert!(verify(&db, dir, Some(&manifest)).is_err());
+        check_eq!(row.get("cik"), Some(&json!("0000000001")));
+        check!(verify(&db, dir, Some(&manifest)).is_err());
         db.execute(
             "update jobs set state='failed',parsed_hash=null,reason='HTTP 404'",
             [],
         )?;
         let failed = dir.join("failed.jsonl");
-        assert!(verify(&db, dir, Some(&failed)).is_err());
+        check!(verify(&db, dir, Some(&failed)).is_err());
         let row: serde_json::Value = serde_json::from_slice(&fs::read(&failed)?)?;
-        assert_eq!(row.get("reason"), Some(&json!("HTTP 404")));
+        check_eq!(row.get("reason"), Some(&json!("HTTP 404")));
         db.execute(
             "update jobs set state='parsed',parsed_hash=?,reason=null",
             [parsed],
         )?;
         fs::write(dir.join(raw), b"changed")?;
-        assert!(verify(&db, dir, None).is_err());
+        check!(verify(&db, dir, None).is_err());
         Ok(())
     }
     #[test]

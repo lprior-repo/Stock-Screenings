@@ -3,6 +3,11 @@
 // Clap emits a large stack-frame `Subcommand` adapter for this complete CLI.
 #![allow(unknown_lints, clippy::large_unopt_stack_frames)]
 
+#[cfg(test)]
+#[macro_use]
+#[path = "../tests/support/checks.rs"]
+mod test_checks;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::OpenOptions,
@@ -2667,45 +2672,49 @@ mod market_evidence_cli_tests {
     }
 
     #[test]
-    fn dated_roster_marks_cash_and_contra_without_quote_requests() {
-        let directory = tempfile::tempdir().expect("temporary directory");
+    fn dated_roster_marks_cash_and_contra_without_quote_requests()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
         let path = directory.path().join("members.csv");
         std::fs::write(
             &path,
             "ticker,name,asset_type,as_of\nAAPL,Apple Inc,equity,2026-12-07\n-,US Dollar,cash,2026-12-07\n2602335D,Example Contra,contra,2026-12-07\n",
-        )
-        .expect("write roster");
-        let (raw, rows) = read_market_roster(&path, "2026-12-07").expect("read dated roster");
-        assert!(!raw.is_empty());
-        assert_eq!(rows.len(), 3);
-        assert!(rows.first().is_some_and(|row| row.equity));
-        assert!(rows.get(1).is_some_and(|row| {
+        )?;
+        let (raw, rows) = read_market_roster(&path, "2026-12-07")?;
+        check!(!raw.is_empty());
+        check_eq!(rows.len(), 3);
+        check!(rows.first().is_some_and(|row| row.equity));
+        check!(rows.get(1).is_some_and(|row| {
             !row.equity
                 && row
                     .reason
                     .as_deref()
                     .is_some_and(|reason| reason.contains("cash"))
         }));
-        assert!(rows.get(2).is_some_and(|row| {
+        check!(rows.get(2).is_some_and(|row| {
             !row.equity
                 && row
                     .reason
                     .as_deref()
                     .is_some_and(|reason| reason.contains("contra"))
         }));
+
+        Ok(())
     }
 
     #[test]
-    fn roster_rejects_mixed_dates_and_bad_headers() {
-        let directory = tempfile::tempdir().expect("temporary directory");
+    fn roster_rejects_mixed_dates_and_bad_headers()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
         let path = directory.path().join("members.csv");
         std::fs::write(
             &path,
             "ticker,name,asset_type,as_of\nAAPL,Apple Inc,equity,2026-12-06\n",
-        )
-        .expect("write roster");
-        assert!(read_market_roster(&path, "2026-12-07").is_err());
-        std::fs::write(&path, "ticker,name\nAAPL,Apple Inc\n").expect("write bad roster");
-        assert!(read_market_roster(&path, "2026-12-07").is_err());
+        )?;
+        check!(read_market_roster(&path, "2026-12-07").is_err());
+        std::fs::write(&path, "ticker,name\nAAPL,Apple Inc\n")?;
+        check!(read_market_roster(&path, "2026-12-07").is_err());
+
+        Ok(())
     }
 }

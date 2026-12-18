@@ -1066,13 +1066,13 @@ mod tests {
 
         let stage1 = run_stage1(&inputs)?;
 
-        assert_eq!(stage1.schema_version, FUNNEL_SCHEMA_VERSION);
-        assert_eq!(stage1.telemetry.total_issuers, 33);
-        assert_eq!(stage1.telemetry.total_securities, 34);
-        assert_eq!(stage1.telemetry.survivor_count, 3);
-        assert_eq!(stage1.telemetry.rejected_count, 30);
-        assert_eq!(stage1.telemetry.investable_excluded_count, 1);
-        assert_eq!(
+        check_eq!(stage1.schema_version, FUNNEL_SCHEMA_VERSION);
+        check_eq!(stage1.telemetry.total_issuers, 33);
+        check_eq!(stage1.telemetry.total_securities, 34);
+        check_eq!(stage1.telemetry.survivor_count, 3);
+        check_eq!(stage1.telemetry.rejected_count, 30);
+        check_eq!(stage1.telemetry.investable_excluded_count, 1);
+        check_eq!(
             stage1
                 .telemetry
                 .survivor_count
@@ -1085,15 +1085,15 @@ mod tests {
             .iter()
             .map(|survivor| survivor.issuer_id.as_str())
             .collect();
-        assert_eq!(survivor_ids, vec!["SURV01", "SURV02", "SURV03"]);
+        check_eq!(survivor_ids, vec!["SURV01", "SURV02", "SURV03"]);
 
         let surv02 = stage1
             .survivors
             .iter()
             .find(|survivor| survivor.issuer_id == "SURV02")
             .ok_or_else(|| Error::NotFound("SURV02 survivor".into()))?;
-        assert_eq!(surv02.tickers, vec!["S2A", "S2B"]);
-        assert_eq!(
+        check_eq!(surv02.tickers, vec!["S2A", "S2B"]);
+        check_eq!(
             surv02.market_cap.map(|cap| cap.tier),
             Some(MarketCapTier::Mid)
         );
@@ -1105,21 +1105,21 @@ mod tests {
                 .find(|rej| rej.issuer_id == issuer_id)
                 .map(|rej| rej.rejection_code)
         };
-        assert_eq!(
+        check_eq!(
             code_for("NANO01"),
             Some(Stage1RejectionCode::BelowInvestableMarketCap)
         );
-        assert_eq!(code_for("TRAP01"), Some(Stage1RejectionCode::ValueTrap));
-        assert_eq!(
+        check_eq!(code_for("TRAP01"), Some(Stage1RejectionCode::ValueTrap));
+        check_eq!(
             code_for("EXP01"),
             Some(Stage1RejectionCode::OutsideCheapestThird)
         );
-        assert_eq!(
+        check_eq!(
             code_for("LOWFCF01"),
             Some(Stage1RejectionCode::FcfYieldBelowHurdle)
         );
-        assert_eq!(code_for("EXCL01"), Some(Stage1RejectionCode::Excluded));
-        assert_eq!(
+        check_eq!(code_for("EXCL01"), Some(Stage1RejectionCode::Excluded));
+        check_eq!(
             code_for("INCOMP01"),
             Some(Stage1RejectionCode::DataIncomplete)
         );
@@ -1130,8 +1130,8 @@ mod tests {
                 data_incomplete: DataIncompletePolicy::RetainForStage2,
             },
         )?;
-        assert_eq!(opt_in.telemetry.survivor_count, 4);
-        assert!(
+        check_eq!(opt_in.telemetry.survivor_count, 4);
+        check!(
             opt_in
                 .survivors
                 .iter()
@@ -1162,19 +1162,19 @@ mod tests {
         // Rejected ValueTrap issuers (TRP1) no longer emit orphan explain_fcf_gap
         // ReviewItems, while circle-of-competence exclusions (EXCL) still emit
         // valuation_review in the full run and NANO is kept out of Step 0 ranking.
-        assert!(
+        check!(
             !full_run
                 .review_items
                 .iter()
                 .any(|item| item.ticker == "TRP1")
         );
-        assert!(
+        check!(
             full_run
                 .review_items
                 .iter()
                 .any(|item| item.ticker == "EXCL")
         );
-        assert!(
+        check!(
             full_run
                 .securities
                 .iter()
@@ -1184,52 +1184,52 @@ mod tests {
         let targets = plan_stage2_filings(&stage1);
         let target_ids: Vec<&str> = targets.iter().map(|t| t.issuer_id.as_str()).collect();
         // SURV03 has invalid non-10-digit CIK ("12345"), and rejected issuers are never targeted.
-        assert_eq!(target_ids, vec!["SURV01", "SURV02"]);
+        check_eq!(target_ids, vec!["SURV01", "SURV02"]);
 
         let surv02_target = targets
             .get(1)
             .ok_or_else(|| Error::NotFound("SURV02 target".into()))?;
-        assert_eq!(surv02_target.cik, "0000000102");
-        assert_eq!(surv02_target.tickers, vec!["S2A", "S2B"]);
-        assert_eq!(
+        check_eq!(surv02_target.cik, "0000000102");
+        check_eq!(surv02_target.tickers, vec!["S2A", "S2B"]);
+        check_eq!(
             surv02_target.forms_to_fetch,
             vec!["10-K", "10-K/A", "DEF 14A", "10-Q"]
         );
 
         let survivor_reviews = filter_review_items_for_survivors(&stage1, &full_run);
         let allowed_tickers = survivor_tickers(&stage1);
-        assert!(!survivor_reviews.is_empty());
-        assert!(
+        check!(!survivor_reviews.is_empty());
+        check!(
             survivor_reviews
                 .iter()
                 .all(|item| allowed_tickers.contains(&item.ticker))
         );
-        assert!(
+        check!(
             !survivor_reviews
                 .iter()
                 .any(|item| item.ticker == "TRP1" || item.ticker == "NANO")
         );
 
         let gate = run_stage2_survivor_review(&inputs, &stage1)?;
-        assert_eq!(gate.run.market, full_run.market);
-        assert_eq!(gate.run.securities.len(), 4);
-        assert!(gate.is_survivor_issuer("SURV01"));
-        assert!(gate.is_survivor_ticker("S2A"));
-        assert!(!gate.is_survivor_issuer("TRAP01"));
-        assert!(!gate.is_survivor_ticker("NANO"));
+        check_eq!(gate.run.market, full_run.market);
+        check_eq!(gate.run.securities.len(), 4);
+        check!(gate.is_survivor_issuer("SURV01"));
+        check!(gate.is_survivor_ticker("S2A"));
+        check!(!gate.is_survivor_issuer("TRAP01"));
+        check!(!gate.is_survivor_ticker("NANO"));
         let surv01_sec = gate
             .run
             .securities
             .iter()
             .find(|sec| sec.ticker == "S1")
             .ok_or_else(|| Error::NotFound("S1 security".into()))?;
-        assert!(surv01_sec.ranking.ranked >= 30);
-        assert!(surv01_sec.ranking.cutoff_position > 0);
-        assert_eq!(
+        check!(surv01_sec.ranking.ranked >= 30);
+        check!(surv01_sec.ranking.cutoff_position > 0);
+        check_eq!(
             gate.run.status_counts.get("review_required").copied(),
             Some(4)
         );
-        assert_eq!(gate.run.review_items, survivor_reviews);
+        check_eq!(gate.run.review_items, survivor_reviews);
 
         Ok(())
     }
@@ -1248,7 +1248,7 @@ mod tests {
             ..inputs
         };
         let mismatched = run_stage2_survivor_review(&mismatched_inputs, &stage1);
-        assert!(matches!(mismatched, Err(Error::Integrity(_))));
+        check!(matches!(mismatched, Err(Error::Integrity(_))));
 
         Ok(())
     }
@@ -1263,26 +1263,26 @@ mod tests {
         let stage1 = run_stage1(&inputs)?;
         let json = serde_json::to_string(&stage1)?;
         let roundtrip: Stage1FunnelResult = serde_json::from_str(&json)?;
-        assert_eq!(roundtrip, stage1);
+        check_eq!(roundtrip, stage1);
 
-        assert!(!is_stage1_survivor(
+        check!(!is_stage1_survivor(
             F4Status::AnchorFailed,
             Stage1Options::default()
         ));
-        assert!(is_stage1_survivor(F4Status::Pass, Stage1Options::default()));
-        assert!(is_stage1_survivor(
+        check!(is_stage1_survivor(F4Status::Pass, Stage1Options::default()));
+        check!(is_stage1_survivor(
             F4Status::WatchTrend,
             Stage1Options::default()
         ));
-        assert!(is_stage1_survivor(
+        check!(is_stage1_survivor(
             F4Status::WatchPrice,
             Stage1Options::default()
         ));
-        assert!(!is_stage1_survivor(
+        check!(!is_stage1_survivor(
             F4Status::DataIncomplete,
             Stage1Options::default()
         ));
-        assert!(is_stage1_survivor(
+        check!(is_stage1_survivor(
             F4Status::DataIncomplete,
             Stage1Options {
                 data_incomplete: DataIncompletePolicy::RetainForStage2,
@@ -1294,21 +1294,21 @@ mod tests {
             &mut reasons,
             &["second".to_owned(), "third".to_owned(), "first".to_owned()],
         )?;
-        assert_eq!(reasons, vec!["first", "second", "third"]);
+        check_eq!(reasons, vec!["first", "second", "third"]);
 
         let surv01 = stage1
             .survivors
             .iter()
             .find(|survivor| survivor.issuer_id == "SURV01")
             .ok_or_else(|| Error::NotFound("SURV01 survivor".into()))?;
-        assert!(surv01.market_cap.is_some());
-        assert_eq!(
+        check!(surv01.market_cap.is_some());
+        check_eq!(
             Stage1RejectionCode::BelowInvestableMarketCap.as_str(),
             "below_investable_market_cap"
         );
-        assert!(valid_10_digit_cik(Some("0000320193")).is_some());
-        assert!(valid_10_digit_cik(Some("0000000000")).is_none());
-        assert!(valid_10_digit_cik(Some("320193")).is_none());
+        check!(valid_10_digit_cik(Some("0000320193")).is_some());
+        check!(valid_10_digit_cik(Some("0000000000")).is_none());
+        check!(valid_10_digit_cik(Some("320193")).is_none());
 
         Ok(())
     }
@@ -1340,21 +1340,21 @@ mod tests {
             F4Status::ReviewRequired,
         ] {
             base.status = survivor_status;
-            assert_eq!(rejection_code_for(&base), None);
+            check_eq!(rejection_code_for(&base), None);
         }
 
         base.status = F4Status::AnchorFailed;
-        assert_eq!(
+        check_eq!(
             rejection_code_for(&base),
             Some(Stage1RejectionCode::AnchorFailed)
         );
         base.status = F4Status::ValueTrap;
-        assert_eq!(
+        check_eq!(
             rejection_code_for(&base),
             Some(Stage1RejectionCode::ValueTrap)
         );
         base.status = F4Status::DataIncomplete;
-        assert_eq!(
+        check_eq!(
             rejection_code_for(&base),
             Some(Stage1RejectionCode::DataIncomplete)
         );

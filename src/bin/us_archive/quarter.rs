@@ -70,16 +70,16 @@ mod tests {
           <ix:nonNumeric name="dei:DocumentType" contextRef="a">10-Q</ix:nonNumeric>
           <ix:nonNumeric name="dei:AmendmentFlag" contextRef="a">false</ix:nonNumeric>
           <ix:nonNumeric name="dei:EntityCentralIndexKey" contextRef="a">1</ix:nonNumeric></html>"#)?;
-        assert!(issues(Some(&doc), "0000000001", "10-Q").is_empty());
-        assert!(!issues(Some(&doc), "0000000002", "10-Q").is_empty());
-        assert!(!issues(Some(&doc), "0000000001", "10-Q/A").is_empty());
+        check!(issues(Some(&doc), "0000000001", "10-Q").is_empty());
+        check!(!issues(Some(&doc), "0000000002", "10-Q").is_empty());
+        check!(!issues(Some(&doc), "0000000001", "10-Q/A").is_empty());
         let mut joint = doc;
         let mut second = joint.facts.last().ok_or("missing CIK")?.clone();
         second.text = "2".into();
         joint.facts.push(second);
         let flags = issues(Some(&joint), "0000000001", "10-Q");
-        assert!(flags.contains("multiple cover CIKs require issuer-specific attribution"));
-        assert!(flags.contains("cover CIK lacks a matching SEC context"));
+        check!(flags.contains("multiple cover CIKs require issuer-specific attribution"));
+        check!(flags.contains("cover CIK lacks a matching SEC context"));
         Ok(())
     }
 }

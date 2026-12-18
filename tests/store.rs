@@ -1,3 +1,8 @@
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -241,10 +246,10 @@ fn staged_failure_archives_payload_refs_without_reassembling_payloads() -> Resul
         gaps: draft.snapshot.gaps,
     };
     let failure_id = store.record_staged_failure(failure, &stage)?;
-    assert_eq!(failure_id.len(), 64);
-    assert_eq!(stage.payload_refs()?.len(), 8);
+    check_eq!(failure_id.len(), 64);
+    check_eq!(stage.payload_refs()?.len(), 8);
     for reference in stage.payload_refs()? {
-        assert!(store.payload_bytes(&reference.hash).is_ok());
+        check!(store.payload_bytes(&reference.hash).is_ok());
     }
     Ok(())
 }
@@ -263,8 +268,8 @@ fn staged_snapshot_publishes_with_the_original_canonical_identity() -> Result<()
         stage.put_payload(payload)?;
     }
     let actual_id = store.publish_staged(snapshot, &stage)?;
-    assert_eq!(actual_id, expected_id);
-    assert_eq!(store.load(&actual_id)?.as_of, DATE);
+    check_eq!(actual_id, expected_id);
+    check_eq!(store.load(&actual_id)?.as_of, DATE);
     Ok(())
 }
 
@@ -305,12 +310,12 @@ fn quarterly_supplement_preserves_frozen_inputs_and_checks_exact_accession() -> 
     let mut invalid = original.clone();
     invalid.payloads.push(stage.put_payload(&wrong)?);
     invalid.attempts.push(attempt(&wrong));
-    assert!(
+    check!(
         store
             .publish_sec_filing_supplement(&id, invalid, &stage)
             .is_err()
     );
-    assert!(store.payload_bytes(&wrong.reference.hash).is_err());
+    check!(store.payload_bytes(&wrong.reference.hash).is_err());
 
     let right = number("sec/Archives/edgar/data/1/000000000126000001/quarter.htm")?;
     let mut candidate = original.clone();
@@ -318,22 +323,22 @@ fn quarterly_supplement_preserves_frozen_inputs_and_checks_exact_accession() -> 
     candidate.attempts.push(attempt(&right));
     let mut wrong_roster = candidate.clone();
     wrong_roster.universe.membership_complete = true;
-    assert!(
+    check!(
         store
             .publish_sec_filing_supplement(&id, wrong_roster, &stage)
             .is_err()
     );
     let result = store.publish_sec_filing_supplement(&id, candidate, &stage)?;
     let published = store.verify(&result)?;
-    assert_eq!(
+    check_eq!(
         published.derived_from_snapshot.as_deref(),
         Some(id.as_str())
     );
-    assert_eq!(published.securities, original.securities);
-    assert_eq!(published.macro_series, original.macro_series);
-    assert_eq!(published.policy_hash, original.policy_hash);
-    assert_eq!(store.payload_bytes(&right.reference.hash)?, right.bytes);
-    assert_eq!(store.verify(&id)?, original);
+    check_eq!(published.securities, original.securities);
+    check_eq!(published.macro_series, original.macro_series);
+    check_eq!(published.policy_hash, original.policy_hash);
+    check_eq!(store.payload_bytes(&right.reference.hash)?, right.bytes);
+    check_eq!(store.verify(&id)?, original);
     Ok(())
 }
 
@@ -449,13 +454,23 @@ fn same_accession_share_comparison_is_preserved_and_validated_in_manifest() -> R
         .sec_annuals
         .last()
         .ok_or_else(|| Error::Integrity("saved SEC record missing".into()))?;
-    assert_eq!(latest.same_accession_share_periods.len(), 2);
-    assert_eq!(
-        latest.same_accession_share_periods[0].fact.amount,
+    check_eq!(latest.same_accession_share_periods.len(), 2);
+    check_eq!(
+        latest
+            .same_accession_share_periods
+            .first()
+            .ok_or_else(|| std::io::Error::other("missing same_accession_share_periods"))?
+            .fact
+            .amount,
         Some(Decimal::from(500))
     );
-    assert_eq!(
-        latest.same_accession_share_periods[1].fact.amount,
+    check_eq!(
+        latest
+            .same_accession_share_periods
+            .get(1)
+            .ok_or_else(|| std::io::Error::other("missing same_accession_share_periods"))?
+            .fact
+            .amount,
         Some(Decimal::from(600))
     );
 
@@ -470,7 +485,7 @@ fn same_accession_share_comparison_is_preserved_and_validated_in_manifest() -> R
         .first_mut()
         .ok_or_else(|| Error::Integrity("prior cohort point missing".into()))?
         .period_end = "2024-12-30".into();
-    assert!(store.publish_derived_from(&id, invalid).is_err());
+    check!(store.publish_derived_from(&id, invalid).is_err());
     Ok(())
 }
 
@@ -514,10 +529,9 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
         .securities
         .iter_mut()
         .find(|security| security.ticker == "AAA")
+        && let Observation::Value { provenance, .. } = &mut security.price
     {
-        if let Observation::Value { provenance, .. } = &mut security.price {
-            provenance.unit = "USD_per_share".into();
-        }
+        provenance.unit = "USD_per_share".into();
     }
     let issuer = derived
         .issuers
@@ -597,30 +611,30 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
     });
     let mut no_history = derived.clone();
     let derived_id = store.publish_derived_from(&parent_id, derived.clone())?;
-    assert_ne!(derived_id, parent_id);
-    assert_eq!(store.sec_financial_fact_count(&derived_id)?, 6);
+    check_ne!(derived_id, parent_id);
+    check_eq!(store.sec_financial_fact_count(&derived_id)?, 6);
     let read_only = Store::open_read_only(directory.path())?;
     let loaded = read_only.verify(&derived_id)?;
-    assert_eq!(
+    check_eq!(
         loaded.derived_from_snapshot.as_deref(),
         Some(parent_id.as_str())
     );
-    assert_eq!(loaded.payloads, store.verify(&parent_id)?.payloads);
+    check_eq!(loaded.payloads, store.verify(&parent_id)?.payloads);
     let database = rusqlite::Connection::open(directory.path().join("index.sqlite3"))?;
     let row: (String, String, String, String, String, String) = database.query_row(
         "SELECT amount, unit, accession, payload_hash, concepts_json, locations_json FROM sec_financial_facts WHERE snapshot_id = ?1 AND ticker = 'AAA' AND field = 'revenue'",
         [&derived_id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
     )?;
-    assert_eq!(row.0, "123.45");
-    assert_eq!(row.1, "USD");
-    assert_eq!(row.2, "0000000001-26-000001");
-    assert_eq!(row.3, companyfacts.reference.hash);
-    assert!(
+    check_eq!(row.0, "123.45");
+    check_eq!(row.1, "USD");
+    check_eq!(row.2, "0000000001-26-000001");
+    check_eq!(row.3, companyfacts.reference.hash);
+    check!(
         row.4
             .contains("RevenueFromContractWithCustomerExcludingAssessedTax")
     );
-    assert!(row.5.contains("/facts/us-gaap/Revenue/units/USD/0"));
+    check!(row.5.contains("/facts/us-gaap/Revenue/units/USD/0"));
     let missing: i64 = database.query_row(
         "SELECT count(*) FROM sec_financial_facts WHERE snapshot_id = ?1 AND state = 'missing' AND reason IS NOT NULL",
         [&derived_id],
@@ -631,28 +645,28 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
         [&derived_id],
         |row| row.get(0),
     )?;
-    assert_eq!((missing, conflicts), (2, 2));
-    assert_eq!(store.security_observation_count(&derived_id)?, 2);
-    assert_eq!(store.security_split_count(&derived_id)?, 2);
-    assert!(store.snapshot_gap_count(&derived_id)? > 0);
+    check_eq!((missing, conflicts), (2, 2));
+    check_eq!(store.security_observation_count(&derived_id)?, 2);
+    check_eq!(store.security_split_count(&derived_id)?, 2);
+    check!(store.snapshot_gap_count(&derived_id)? > 0);
     let security_row: (String, String, i64, i64, String, String) = database.query_row(
         "SELECT price_state,split_coverage_state,split_event_count,sec_annual_record_count,issuer_status,issuer_reason FROM security_observations WHERE snapshot_id=?1 AND ticker='AAA'",
         [&derived_id],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)),
     )?;
-    assert_eq!(security_row.1, "unknown");
-    assert_eq!(security_row.2, 2);
-    assert_eq!(security_row.3, 1);
-    assert_eq!(security_row.4, "partial");
-    assert!(security_row.5.contains("mapped"));
+    check_eq!(security_row.1, "unknown");
+    check_eq!(security_row.2, 2);
+    check_eq!(security_row.3, 1);
+    check_eq!(security_row.4, "partial");
+    check!(security_row.5.contains("mapped"));
     let price_row: (Option<String>, Option<String>, Option<String>) = database.query_row(
         "SELECT price_amount,price_unit,price_provenance_json FROM security_observations WHERE snapshot_id=?1 AND ticker='AAA'",
         [&derived_id],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     )?;
-    assert_eq!(price_row.0.as_deref(), Some("50"));
-    assert_eq!(price_row.1.as_deref(), Some("USD_per_share"));
-    assert!(
+    check_eq!(price_row.0.as_deref(), Some("50"));
+    check_eq!(price_row.1.as_deref(), Some("USD_per_share"));
+    check!(
         price_row
             .2
             .as_deref()
@@ -663,29 +677,29 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
         [&derived_id],
         |row| row.get(0),
     )?;
-    assert!(split_reason.contains("does not establish complete history"));
+    check!(split_reason.contains("does not establish complete history"));
     let price_gap: i64 = database.query_row(
         "SELECT count(*) FROM snapshot_gaps WHERE snapshot_id=?1 AND subject='cik:0000000001' AND dataset='prices'",
         [&derived_id],
         |row| row.get(0),
     )?;
-    assert!(price_gap > 0);
+    check!(price_gap > 0);
     let split_row: (String, String, String, String) = database.query_row(
         "SELECT numerator_amount,denominator_amount,numerator_observation_json,denominator_observation_json FROM security_splits WHERE snapshot_id=?1 AND ticker='AAA' AND split_date='2020-06-01'",
         [&derived_id],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     )?;
-    assert_eq!((split_row.0.as_str(), split_row.1.as_str()), ("2", "1"));
-    assert!(split_row.2.contains(&split_hash));
+    check_eq!((split_row.0.as_str(), split_row.1.as_str()), ("2", "1"));
+    check!(split_row.2.contains(&split_hash));
 
     let repeated_id = store.publish_derived_from(&parent_id, derived)?;
-    assert_eq!(derived_id, repeated_id);
-    assert_eq!(store.sec_financial_fact_count(&derived_id)?, 6);
+    check_eq!(derived_id, repeated_id);
+    check_eq!(store.sec_financial_fact_count(&derived_id)?, 6);
     database.execute(
         "UPDATE sec_financial_facts SET amount = '999' WHERE snapshot_id = ?1 AND ticker = 'AAA' AND field = 'revenue'",
         [&derived_id],
     )?;
-    assert!(matches!(
+    check!(matches!(
         store.verify(&derived_id),
         Err(Error::Integrity(_))
     ));
@@ -697,7 +711,7 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
         "UPDATE security_observations SET issuer_reason='tampered' WHERE snapshot_id=?1 AND ticker='AAA'",
         [&derived_id],
     )?;
-    assert!(matches!(
+    check!(matches!(
         store.verify(&derived_id),
         Err(Error::Integrity(_))
     ));
@@ -709,7 +723,7 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
         "UPDATE security_splits SET numerator_amount='999' WHERE snapshot_id=?1 AND ticker='AAA' AND split_date='2020-06-01'",
         [&derived_id],
     )?;
-    assert!(matches!(
+    check!(matches!(
         store.verify(&derived_id),
         Err(Error::Integrity(_))
     ));
@@ -735,11 +749,11 @@ fn sec_derived_snapshot_reuses_raw_objects_and_indexes_exact_queryable_rows() ->
         [&no_history_id],
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
     )?;
-    assert_eq!(status.0, "no_sec_annual_periods");
-    assert!(status.1.contains("no SEC annual records"));
-    assert_eq!(status.3, "unknown");
-    assert_eq!(status.4, 0);
-    assert_eq!(status.2, "missing");
+    check_eq!(status.0, "no_sec_annual_periods");
+    check!(status.1.contains("no SEC annual records"));
+    check_eq!(status.3, "unknown");
+    check_eq!(status.4, 0);
+    check_eq!(status.2, "missing");
     Ok(())
 }
 
@@ -774,14 +788,14 @@ fn staged_corruption_is_rejected_before_publication_and_stages_are_owned() -> Re
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(&staged_object, fs::Permissions::from_mode(0o600))?;
     fs::write(&staged_object, &damaged)?;
-    assert!(store.publish_staged(snapshot.clone(), &stage).is_err());
-    assert!(store.list(10)?.is_empty());
+    check!(store.publish_staged(snapshot.clone(), &stage).is_err());
+    check!(store.list(10)?.is_empty());
     fs::write(&staged_object, &original)?;
-    assert!(store.publish_staged(snapshot, &stage).is_ok());
+    check!(store.publish_staged(snapshot, &stage).is_ok());
     drop(stage);
-    assert!(!stage_dir.exists());
+    check!(!stage_dir.exists());
     drop(other_stage);
-    assert!(
+    check!(
         fs::read_dir(directory.path().join("staging"))?
             .next()
             .is_none()
@@ -794,12 +808,12 @@ fn previous_snapshot_json_keeps_its_content_hash_when_filings_are_absent() -> Re
     let bytes = fs::read("evidence/replay-a.json")?;
     let snapshot: Snapshot = serde_json::from_slice(&bytes)?;
     let canonical = screener::model::canonical_bytes(&snapshot)?;
-    assert_eq!(canonical, bytes);
-    assert_eq!(
+    check_eq!(canonical, bytes);
+    check_eq!(
         sha256(&canonical),
         "51d8974a3de46e663c4c0df6eb2ea4c7865d9c22beecf4cdcf9d86f19ee704bb"
     );
-    assert!(
+    check!(
         snapshot
             .issuers
             .iter()
@@ -838,7 +852,7 @@ fn owner_share_basis_override_requires_dated_content_addressed_evidence() -> Res
         source_hash: sha256(b"owner supplied basis"),
     });
     let snapshot_id = store.publish(draft)?;
-    assert!(
+    check!(
         store
             .verify(&snapshot_id)?
             .securities
@@ -909,36 +923,36 @@ fn round_trip_is_hashed_immutable_and_idempotent() -> Result<()> {
     let mut store = Store::open(temp.path())?;
     let id = store.publish(original.clone())?;
     let loaded = store.load(&id)?;
-    assert_eq!(loaded.securities.len(), 2);
-    assert_eq!(loaded.issuers.len(), 1);
-    assert_eq!(
+    check_eq!(loaded.securities.len(), 2);
+    check_eq!(loaded.issuers.len(), 1);
+    check_eq!(
         loaded
             .securities
             .first()
             .and_then(|security| security.price.amount()),
         Some(Decimal::from(50))
     );
-    assert_eq!(
+    check_eq!(
         loaded
             .securities
             .get(1)
             .and_then(|security| security.price.amount()),
         Some(Decimal::from(60))
     );
-    assert_eq!(
+    check_eq!(
         id,
         sha256(&fs::read(temp.path().join("manifests").join(&id))?)
     );
     for payload in &original.payloads {
-        assert_eq!(
+        check_eq!(
             fs::read(temp.path().join("payloads").join(&payload.reference.hash))?,
             payload.bytes
         );
     }
-    assert_eq!(store.publish(original)?, id);
-    assert_eq!(store.list(10)?, vec![id.clone()]);
+    check_eq!(store.publish(original)?, id);
+    check_eq!(store.list(10)?, vec![id.clone()]);
     let read_only = Store::open_read_only(temp.path())?;
-    assert_eq!(read_only.verify(&id)?, loaded);
+    check_eq!(read_only.verify(&id)?, loaded);
     Ok(())
 }
 
@@ -975,8 +989,8 @@ fn every_unordered_collection_has_the_same_identity_after_reordering() -> Result
     let mut reversed = original.clone();
     reverse_collections(&mut reversed);
     let mut store = Store::open(temp.path())?;
-    assert_eq!(store.publish(original)?, store.publish(reversed)?);
-    assert_eq!(store.list(10)?.len(), 1);
+    check_eq!(store.publish(original)?, store.publish(reversed)?);
+    check_eq!(store.list(10)?.len(), 1);
     Ok(())
 }
 
@@ -989,7 +1003,7 @@ fn transformation_order_is_preserved_in_the_identity() -> Result<()> {
     let mut changed = original.clone();
     price_provenance(&mut changed)?.transformations.reverse();
     let mut store = Store::open(temp.path())?;
-    assert_ne!(store.publish(original)?, store.publish(changed)?);
+    check_ne!(store.publish(original)?, store.publish(changed)?);
     Ok(())
 }
 
@@ -1068,10 +1082,10 @@ fn malformed_drafts_are_rejected_before_any_object_or_index_write() -> Result<()
     let temp = tempfile::tempdir()?;
     let mut store = Store::open(temp.path())?;
     for draft in invalid {
-        assert!(store.publish(draft).is_err());
-        assert!(store.list(10)?.is_empty());
-        assert_eq!(entry_count(&temp.path().join("payloads"))?, 0);
-        assert_eq!(entry_count(&temp.path().join("manifests"))?, 0);
+        check!(store.publish(draft).is_err());
+        check!(store.list(10)?.is_empty());
+        check_eq!(entry_count(&temp.path().join("payloads"))?, 0);
+        check_eq!(entry_count(&temp.path().join("manifests"))?, 0);
     }
     Ok(())
 }
@@ -1088,8 +1102,8 @@ fn numeric_provenance_cannot_be_reassigned_to_another_share_class() -> Result<()
         .ok_or_else(|| Error::Invalid("missing other class".into()))?;
     first_security(&mut candidate)?.price = other.price;
     let mut store = Store::open(temp.path())?;
-    assert!(matches!(store.publish(candidate), Err(Error::Integrity(_))));
-    assert!(store.list(10)?.is_empty());
+    check!(matches!(store.publish(candidate), Err(Error::Integrity(_))));
+    check!(store.list(10)?.is_empty());
     Ok(())
 }
 
@@ -1108,10 +1122,10 @@ fn payload_corruption_is_detected_and_never_overwritten_by_republication() -> Re
     let id = store.publish(original.clone())?;
     let path = temp.path().join("payloads").join(hash);
     tamper(&path, b"tampered payload")?;
-    assert!(store.verify(&id).is_err());
-    assert!(store.load(&id).is_err());
-    assert!(store.publish(original).is_err());
-    assert_eq!(fs::read(path)?, b"tampered payload");
+    check!(store.verify(&id).is_err());
+    check!(store.load(&id).is_err());
+    check!(store.publish(original).is_err());
+    check_eq!(fs::read(path)?, b"tampered payload");
     Ok(())
 }
 
@@ -1123,14 +1137,14 @@ fn manifest_corruption_and_index_disagreement_are_detected() -> Result<()> {
     let path = temp.path().join("manifests").join(&id);
     let original = fs::read(&path)?;
     tamper(&path, b"{}")?;
-    assert!(matches!(store.verify(&id), Err(Error::Integrity(_))));
+    check!(matches!(store.verify(&id), Err(Error::Integrity(_))));
     tamper(&path, &original)?;
     let connection = rusqlite::Connection::open(temp.path().join("index.sqlite3"))?;
     connection.execute(
         "UPDATE snapshots SET as_of = '1999-01-01' WHERE id = ?1",
         [&id],
     )?;
-    assert!(matches!(store.verify(&id), Err(Error::Integrity(_))));
+    check!(matches!(store.verify(&id), Err(Error::Integrity(_))));
     Ok(())
 }
 
@@ -1142,7 +1156,7 @@ fn a_hash_matching_manifest_still_must_have_canonical_bytes() -> Result<()> {
     let snapshot = store.load(&id)?;
     let noncanonical = serde_json::to_vec_pretty(&snapshot)?;
     let forged_id = sha256(&noncanonical);
-    assert_ne!(forged_id, id);
+    check_ne!(forged_id, id);
     fs::write(
         temp.path().join("manifests").join(&forged_id),
         &noncanonical,
@@ -1154,7 +1168,7 @@ fn a_hash_matching_manifest_still_must_have_canonical_bytes() -> Result<()> {
         "INSERT INTO snapshots(id,as_of,captured_at,mode,policy_hash,manifest_bytes) VALUES(?1,?2,?3,'fixture',?4,?5)",
         rusqlite::params![forged_id, snapshot.as_of, snapshot.captured_at, snapshot.policy_hash, size],
     )?;
-    assert!(matches!(store.verify(&forged_id), Err(Error::Integrity(_))));
+    check!(matches!(store.verify(&forged_id), Err(Error::Integrity(_))));
     Ok(())
 }
 
@@ -1172,9 +1186,9 @@ fn preexisting_wrong_bytes_block_publication_without_replacement() -> Result<()>
     let mut store = Store::open(temp.path())?;
     let path = temp.path().join("payloads").join(hash);
     fs::write(&path, b"wrong content")?;
-    assert!(store.publish(original).is_err());
-    assert!(store.list(10)?.is_empty());
-    assert_eq!(fs::read(path)?, b"wrong content");
+    check!(store.publish(original).is_err());
+    check!(store.list(10)?.is_empty());
+    check_eq!(fs::read(path)?, b"wrong content");
     Ok(())
 }
 
@@ -1183,12 +1197,12 @@ fn hash_parameters_cannot_escape_the_store() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let store = Store::open(temp.path())?;
     for id in ["../outside", "/tmp/outside", "A", "", "..\\outside"] {
-        assert!(matches!(store.load(id), Err(Error::Invalid(_))));
-        assert!(matches!(store.verify(id), Err(Error::Invalid(_))));
+        check!(matches!(store.load(id), Err(Error::Invalid(_))));
+        check!(matches!(store.verify(id), Err(Error::Invalid(_))));
     }
-    assert!(store.load(&"g".repeat(64)).is_err());
-    assert!(store.load(&"A".repeat(64)).is_err());
-    assert!(store.list(10_001).is_err());
+    check!(store.load(&"g".repeat(64)).is_err());
+    check!(store.load(&"A".repeat(64)).is_err());
+    check!(store.list(10_001).is_err());
     Ok(())
 }
 
@@ -1211,10 +1225,16 @@ fn v2_projection_migration_commits_atomically_and_rolls_back_on_error() -> Resul
     let manifest_path = temp.path().join("manifests").join(&id);
     let original_manifest = fs::read(&manifest_path)?;
     let mut perms = fs::metadata(&manifest_path)?.permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(perms.mode() | 0o200);
+    }
+    #[cfg(not(unix))]
     perms.set_readonly(false);
     fs::set_permissions(&manifest_path, perms)?;
     fs::write(&manifest_path, b"corrupted")?;
-    assert!(Store::open(temp.path()).is_err());
+    check!(Store::open(temp.path()).is_err());
     let conn = rusqlite::Connection::open(&db_path)?;
     let ver: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let mig: bool = conn.query_row(
@@ -1222,8 +1242,8 @@ fn v2_projection_migration_commits_atomically_and_rolls_back_on_error() -> Resul
         [],
         |r| r.get(0),
     )?;
-    assert_eq!(ver, 2);
-    assert!(!mig);
+    check_eq!(ver, 2);
+    check!(!mig);
     drop(conn);
 
     // Restore manifest and verify atomic backfill succeeds and advances user_version to 3.
@@ -1239,9 +1259,9 @@ fn v2_projection_migration_commits_atomically_and_rolls_back_on_error() -> Resul
         [],
         |r| r.get(0),
     )?;
-    assert_eq!(ver, 3);
-    assert!(mig);
-    assert!(reopened.verify(&id).is_ok());
+    check_eq!(ver, 3);
+    check!(mig);
+    check!(reopened.verify(&id).is_ok());
     Ok(())
 }
 
@@ -1276,20 +1296,20 @@ fn file_state(root: &Path) -> Result<FileState> {
 fn read_only_commands_create_no_files_or_content_changes() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let absent = temp.path().join("absent");
-    assert!(Store::open_read_only(&absent).is_err());
-    assert!(!absent.exists());
+    check!(Store::open_read_only(&absent).is_err());
+    check!(!absent.exists());
     let mut writer = Store::open(temp.path())?;
     let id = writer.publish(draft()?)?;
     drop(writer);
     let before = file_state(temp.path())?;
     let mut reader = Store::open_read_only(temp.path())?;
-    assert_eq!(reader.list(10)?, vec![id.clone()]);
+    check_eq!(reader.list(10)?, vec![id.clone()]);
     reader.load(&id)?;
     reader.verify(&id)?;
-    assert!(reader.publish(draft()?).is_err());
-    assert!(reader.record_failure(failed_refresh()?).is_err());
+    check!(reader.publish(draft()?).is_err());
+    check!(reader.record_failure(failed_refresh()?).is_err());
     drop(reader);
-    assert_eq!(file_state(temp.path())?, before);
+    check_eq!(file_state(temp.path())?, before);
     Ok(())
 }
 
@@ -1303,12 +1323,12 @@ fn read_only_refuses_wal_before_sqlite_can_create_shared_memory() -> Result<()> 
         .close()
         .map_err(|(_, error)| Error::Sqlite(error))?;
     let before = file_state(temp.path())?;
-    assert!(matches!(
+    check!(matches!(
         Store::open_read_only(temp.path()),
         Err(Error::Integrity(_))
     ));
-    assert_eq!(file_state(temp.path())?, before);
-    assert!(!temp.path().join("index.sqlite3-shm").exists());
+    check_eq!(file_state(temp.path())?, before);
+    check!(!temp.path().join("index.sqlite3-shm").exists());
     Ok(())
 }
 
@@ -1323,8 +1343,8 @@ fn an_unindexed_manifest_is_not_a_published_snapshot() -> Result<()> {
         first.path().join("manifests").join(&id),
         second.path().join("manifests").join(&id),
     )?;
-    assert!(matches!(reader.load(&id), Err(Error::NotFound(_))));
-    assert!(reader.list(10)?.is_empty());
+    check!(matches!(reader.load(&id), Err(Error::NotFound(_))));
+    check!(reader.list(10)?.is_empty());
     Ok(())
 }
 
@@ -1354,15 +1374,15 @@ fn competing_publishers_return_complete_identical_snapshots() -> Result<()> {
                 .map_err(|_| Error::Invalid("publisher thread failed".into()))??,
         );
     }
-    assert_eq!(ids.len(), 3);
-    assert!(ids.iter().all(|id| Some(id) == ids.first()));
+    check_eq!(ids.len(), 3);
+    check!(ids.iter().all(|id| Some(id) == ids.first()));
     let store = Store::open_read_only(temp.path())?;
-    assert_eq!(store.list(10)?.len(), 1);
-    assert_eq!(
+    check_eq!(store.list(10)?.len(), 1);
+    check_eq!(
         entry_count(&temp.path().join("payloads"))?,
         draft()?.payloads.len()
     );
-    assert_eq!(entry_count(&temp.path().join("manifests"))?, 1);
+    check_eq!(entry_count(&temp.path().join("manifests"))?, 1);
     Ok(())
 }
 
@@ -1400,14 +1420,14 @@ fn failed_refresh_retains_received_evidence_without_publishing_a_snapshot() -> R
     let mut store = Store::open(temp.path())?;
     let id = store.record_failure(failure.clone())?;
     let bytes = fs::read(temp.path().join("failures").join(format!("{id}.json")))?;
-    assert_eq!(id, sha256(&bytes));
+    check_eq!(id, sha256(&bytes));
     let record: serde_json::Value = serde_json::from_slice(&bytes)?;
-    assert_eq!(
+    check_eq!(
         record.get("kind").and_then(serde_json::Value::as_str),
         Some("blocked_refresh")
     );
     for payload in &failure.payloads {
-        assert_eq!(
+        check_eq!(
             fs::read(temp.path().join("payloads").join(&payload.reference.hash))?,
             payload.bytes
         );
@@ -1415,10 +1435,10 @@ fn failed_refresh_retains_received_evidence_without_publishing_a_snapshot() -> R
     let mut reversed = failure;
     reversed.payloads.reverse();
     reversed.attempts.reverse();
-    assert_eq!(store.record_failure(reversed)?, id);
-    assert!(store.list(10)?.is_empty());
-    assert!(matches!(store.load(&id), Err(Error::NotFound(_))));
-    assert_eq!(entry_count(&temp.path().join("manifests"))?, 0);
+    check_eq!(store.record_failure(reversed)?, id);
+    check!(store.list(10)?.is_empty());
+    check!(matches!(store.load(&id), Err(Error::NotFound(_))));
+    check_eq!(entry_count(&temp.path().join("manifests"))?, 0);
     Ok(())
 }
 
@@ -1433,10 +1453,10 @@ fn invalid_failure_evidence_is_rejected_before_archiving() -> Result<()> {
         .reference
         .hash = "0".repeat(64);
     let mut store = Store::open(temp.path())?;
-    assert!(store.record_failure(failure).is_err());
-    assert_eq!(entry_count(&temp.path().join("failures"))?, 0);
-    assert_eq!(entry_count(&temp.path().join("payloads"))?, 0);
-    assert!(store.list(10)?.is_empty());
+    check!(store.record_failure(failure).is_err());
+    check_eq!(entry_count(&temp.path().join("failures"))?, 0);
+    check_eq!(entry_count(&temp.path().join("payloads"))?, 0);
+    check!(store.list(10)?.is_empty());
     Ok(())
 }
 
@@ -1458,8 +1478,8 @@ fn distinct_attributions_can_share_identical_raw_bytes() -> Result<()> {
     let attribution_count = candidate.payloads.len();
     let mut store = Store::open(temp.path())?;
     let id = store.publish(candidate)?;
-    assert_eq!(store.verify(&id)?.payloads.len(), attribution_count);
-    assert_eq!(
+    check_eq!(store.verify(&id)?.payloads.len(), attribution_count);
+    check_eq!(
         entry_count(&temp.path().join("payloads"))?.saturating_add(1),
         attribution_count
     );
@@ -1482,15 +1502,15 @@ fn symlinked_content_is_rejected_on_publication_and_read() -> Result<()> {
     let mut store = Store::open(temp.path())?;
     let object = temp.path().join("payloads").join(&first.reference.hash);
     symlink(&external, &object)?;
-    assert!(matches!(
+    check!(matches!(
         store.publish(original.clone()),
         Err(Error::Integrity(_))
     ));
-    assert!(store.list(10)?.is_empty());
+    check!(store.list(10)?.is_empty());
     fs::remove_file(&object)?;
     let id = store.publish(original)?;
     fs::remove_file(&object)?;
     symlink(&external, &object)?;
-    assert!(matches!(store.verify(&id), Err(Error::Integrity(_))));
+    check!(matches!(store.verify(&id), Err(Error::Integrity(_))));
     Ok(())
 }

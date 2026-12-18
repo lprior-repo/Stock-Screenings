@@ -1646,10 +1646,10 @@ PUBLIC DOCUMENT COUNT: 2
 <TEXT><p>Financial results</p></TEXT>
 </DOCUMENT>"#;
         let parsed = parse(raw, None, Some("1"), Some("4.02,9.01"))?;
-        assert!(parsed.issues.is_empty(), "{:?}", parsed.issues);
-        assert!(parsed.amendment && parsed.items.len() == 2);
-        assert_eq!(parsed.items.first().map(|i| i.item.as_str()), Some("4.02"));
-        assert_eq!(
+        check!(parsed.issues.is_empty(), "{:?}", parsed.issues);
+        check!(parsed.amendment && parsed.items.len() == 2);
+        check_eq!(parsed.items.first().map(|i| i.item.as_str()), Some("4.02"));
+        check_eq!(
             parsed
                 .attachments
                 .first()
@@ -1658,11 +1658,11 @@ PUBLIC DOCUMENT COUNT: 2
                 .map(String::as_str),
             Some("Financial results")
         );
-        assert_eq!(parsed.links, ["news.htm"]);
-        assert!(parse(raw, Some("10-K"), None, None).is_err());
+        check_eq!(parsed.links, ["news.htm"]);
+        check!(parse(raw, Some("10-K"), None, None).is_err());
         let wrong = parse(raw, None, Some("2"), Some("8.01"))?;
-        assert!(wrong.issues.iter().any(|s| s.contains("CIK mismatch")));
-        assert!(wrong.issues.iter().any(|s| s.contains("on item 4.02")));
+        check!(wrong.issues.iter().any(|s| s.contains("CIK mismatch")));
+        check!(wrong.issues.iter().any(|s| s.contains("on item 4.02")));
         Ok(())
     }
 
@@ -1674,12 +1674,12 @@ PUBLIC DOCUMENT COUNT: 2
             .items
             .first()
             .ok_or_else(|| Error::Source("missing item".into()))?;
-        assert_eq!(first.heading_line, 6);
-        assert_eq!(first.occurrences, [2, 6]);
-        assert_eq!(parsed.items.last().map(|i| i.end_line_inclusive), Some(10));
-        assert!(parsed.unlocated_annual_items.iter().any(|s| s == "7"));
-        assert!(parse(doc, None, None, None).is_err());
-        assert!(
+        check_eq!(first.heading_line, 6);
+        check_eq!(first.occurrences, [2, 6]);
+        check_eq!(parsed.items.last().map(|i| i.end_line_inclusive), Some(10));
+        check!(parsed.unlocated_annual_items.iter().any(|s| s == "7"));
+        check!(parse(doc, None, None, None).is_err());
+        check!(
             parse(
                 b"<DOCUMENT>\n<TYPE>8-K\n<TEXT>missing close",
                 None,
@@ -1695,10 +1695,10 @@ PUBLIC DOCUMENT COUNT: 2
     fn conflicting_headings_missing_exhibits_and_wrong_scope_are_flagged() -> Result<()> {
         let text=b"Item 2.02 Results\nOriginal disclosure with enough words to be a section.\nItem 2.02 Results\nDifferent disclosure with enough words to be a section.\nItem 9.01 Exhibits\nSee attachment.";
         let v = parse(text, Some("8-K"), None, None)?;
-        assert!(v.issues.iter().any(|s| s.contains("multiple substantive")));
-        assert!(v.issues.iter().any(|s| s.contains("without embedded")));
-        assert!(parse(text, Some("8-K"), Some("0"), None).is_err());
-        assert!(parse(text, Some("10-K"), None, Some("2.02")).is_err());
+        check!(v.issues.iter().any(|s| s.contains("multiple substantive")));
+        check!(v.issues.iter().any(|s| s.contains("without embedded")));
+        check!(parse(text, Some("8-K"), Some("0"), None).is_err());
+        check!(parse(text, Some("10-K"), None, Some("2.02")).is_err());
         Ok(())
     }
 
@@ -1713,19 +1713,19 @@ PUBLIC DOCUMENT COUNT: 2
                 "<p>{heading} - Corrected results</p><p>Revised financials.</p><p>Item 8.01 Other events</p><p>Other news.</p>"
             );
             let doc = parse(html.as_bytes(), Some("8-K"), None, None)?;
-            assert_eq!(
+            check_eq!(
                 doc.items
                     .iter()
                     .map(|i| i.item.as_str())
                     .collect::<Vec<_>>(),
                 ["2.02", "4.02", "8.01"]
             );
-            assert!(doc.issues.iter().any(|i| i.contains("combined 8-K")));
+            check!(doc.issues.iter().any(|i| i.contains("combined 8-K")));
         }
         let plain=b"Item 2.02 Results\nRevenue < $50m.\nItem 4.02 Non-Reliance\nPrior statements unreliable.";
         let doc = parse(plain, Some("8-K"), None, None)?;
-        assert!(doc.issues.is_empty(), "{:?}", doc.issues);
-        assert!(doc.items.iter().any(|i| i.item == "4.02"));
+        check!(doc.issues.is_empty(), "{:?}", doc.issues);
+        check!(doc.items.iter().any(|i| i.item == "4.02"));
         Ok(())
     }
 
@@ -1740,13 +1740,13 @@ PUBLIC DOCUMENT COUNT: 2
 <FILENAME>summary.xml
 <TEXT><root/></TEXT></DOCUMENT>"#;
         let report = parse(xml, None, None, None)?;
-        assert!(report.issues.iter().any(|i| i.contains("without embedded")));
+        check!(report.issues.iter().any(|i| i.contains("without embedded")));
         let another = String::from_utf8_lossy(xml)
             .replace(">XML", ">EX-99.2")
             .replace("summary.xml", "other.htm")
             .replace("<root/>", "Different exhibit");
         let report = parse(another.as_bytes(), None, None, None)?;
-        assert!(
+        check!(
             report.issues.iter().any(|i| i.contains("release.htm")),
             "{:?}",
             report.issues
@@ -1764,7 +1764,7 @@ PUBLIC DOCUMENT COUNT: 2
         let mixed = format!("{body}{}", fact.replace("0000000002", "0000000001"));
         for raw in [submission, mixed] {
             let report = parse(raw.as_bytes(), Some("8-K"), None, None)?;
-            assert!(
+            check!(
                 report
                     .issues
                     .iter()
@@ -1783,31 +1783,31 @@ PUBLIC DOCUMENT COUNT: 2
             .iter()
             .find(|i| i.item == "1")
             .ok_or_else(|| Error::Invalid("business".into()))?;
-        assert_eq!(business.heading_line, 1);
+        check_eq!(business.heading_line, 1);
         let statements = doc
             .items
             .iter()
             .find(|i| i.item == "8")
             .ok_or_else(|| Error::Invalid("statements".into()))?;
-        assert_eq!(
+        check_eq!(
             (statements.heading_line, statements.end_line_inclusive),
             (3, 11)
         );
-        assert_eq!(doc.lines.len(), 13);
+        check_eq!(doc.lines.len(), 13);
         Ok(())
     }
 
     #[test]
     fn repeated_part_headers_do_not_end_a_business_description() -> Result<()> {
         let doc=parse(b"Part I\nItem 1. Business\nCompetition\n1\nPart I\nRegulation\nPart II\nItem 5. Market\nPrices",Some("10-K"),None,None)?;
-        assert_eq!(doc.items.first().map(|i| i.end_line_inclusive), Some(6));
+        check_eq!(doc.items.first().map(|i| i.end_line_inclusive), Some(6));
         Ok(())
     }
 
     #[test]
     fn contents_page_ranges_do_not_compete_with_short_exhibits() -> Result<()> {
         let doc=parse(b"Item 15.\nExhibits, Financial Statement Schedules.\n39-42\nPart IV\nItem 15. Exhibits\nIndex.",Some("10-K"),None,None)?;
-        assert_eq!(doc.items.first().map(|i| i.heading_line), Some(5));
+        check_eq!(doc.items.first().map(|i| i.heading_line), Some(5));
         Ok(())
     }
 
@@ -1821,18 +1821,18 @@ PUBLIC DOCUMENT COUNT: 2
         <p>Item 9A Controls</p><p>Opinion.</p><p>Item 15 Exhibits</p><p>Index.</p>"#;
         let annual = |s: &str| parse(s.as_bytes(), Some("10-K"), None, None);
         let valid = annual(raw)?;
-        assert_eq!(valid.report_period_end.as_deref(), Some("2024-09-28"));
-        assert!(valid.issues.is_empty(), "{:?}", valid.issues);
+        check_eq!(valid.report_period_end.as_deref(), Some("2024-09-28"));
+        check!(valid.issues.is_empty(), "{:?}", valid.issues);
         let wrong = annual(&raw.replace("28, 2024", "28, 2023"))?;
-        assert!(wrong.issues.iter().any(|s| s.contains("cover period end")));
+        check!(wrong.issues.iter().any(|s| s.contains("cover period end")));
         let amended = annual(&raw.replace("false", "true"))?;
-        assert!(amended.issues.iter().any(|s| s.contains("amendment flag")));
+        check!(amended.issues.iter().any(|s| s.contains("amendment flag")));
         let submitted = format!(
             "CONFORMED PERIOD OF REPORT: 20230928\n<DOCUMENT>\n<TYPE>10-K\n<TEXT>{raw}</TEXT></DOCUMENT>"
         );
         let conflict = annual(&submitted)?;
-        assert!(conflict.report_period_end.is_none());
-        assert!(conflict.issues.contains("conflicting report period ends"));
+        check!(conflict.report_period_end.is_none());
+        check!(conflict.issues.contains("conflicting report period ends"));
         Ok(())
     }
 }
@@ -1844,9 +1844,9 @@ mod pdf_tests {
     fn duplicate_form_permitted_only_for_a_later_embedded_pdf() -> Result<()> {
         let text = "<DOCUMENT>\n<TYPE>8-K\n<SEQUENCE>1\n<FILENAME>primary.htm\n<TEXT><html>Item 9.01 Exhibits</html></TEXT></DOCUMENT>\n<DOCUMENT>\n<TYPE>8-K\n<SEQUENCE>2\n<FILENAME>file.pdf\n<TEXT><PDF>\nbegin 644 file.pdf\n.)5!$1BTQ+C0*)25%3T8\n\nend\n</PDF></TEXT></DOCUMENT>";
         let (primary, other) = split(text, Some("8-K"))?;
-        assert_eq!(primary.name, Some("primary.htm"));
-        assert_eq!(other.len(), 1);
-        assert_eq!(
+        check_eq!(primary.name, Some("primary.htm"));
+        check_eq!(other.len(), 1);
+        check_eq!(
             other
                 .first()
                 .and_then(|p| pdf_body("file.pdf", p.body))
@@ -1860,7 +1860,7 @@ mod pdf_tests {
             text.replace("begin 644 file", "begin 644 wrong"),
             text.replace("primary.htm", "primary.pdf"),
         ] {
-            assert!(split(&bad, Some("8-K")).is_err());
+            check!(split(&bad, Some("8-K")).is_err());
         }
         Ok(())
     }

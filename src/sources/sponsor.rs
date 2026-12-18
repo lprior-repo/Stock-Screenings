@@ -320,11 +320,18 @@ mod tests {
     fn parses_dated_spy_and_preserves_cash_and_contra_in_raw_workbook_rows() -> Result<()> {
         let bytes = include_bytes!("../../tests/fixtures/sponsor-spy/spy-synthetic.xlsx");
         let roster = parse_spy_workbook(bytes)?;
-        assert_eq!(roster.effective_date, "2026-12-02");
-        assert_eq!(roster.members.len(), 1);
-        assert_eq!(roster.members[0].ticker, "AAPL");
-        assert_eq!(roster.non_equity_positions.len(), 2);
-        assert_eq!(roster.source_rows, 3);
+        check_eq!(roster.effective_date, "2026-12-02");
+        check_eq!(roster.members.len(), 1);
+        check_eq!(
+            roster
+                .members
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing members"))?
+                .ticker,
+            "AAPL"
+        );
+        check_eq!(roster.non_equity_positions.len(), 2);
+        check_eq!(roster.source_rows, 3);
         Ok(())
     }
 

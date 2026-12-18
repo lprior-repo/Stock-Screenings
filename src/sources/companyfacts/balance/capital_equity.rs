@@ -608,7 +608,7 @@ mod tests {
                 document: documents.get(ACCESSION),
                 notes: None,
             };
-            assert_eq!(evidence.preferred_claim().map(|fact| fact.amount), expected);
+            check_eq!(evidence.preferred_claim().map(|fact| fact.amount), expected);
         }
         Ok(())
     }

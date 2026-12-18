@@ -2634,25 +2634,47 @@ mod tests {
             let mut store = MarketEvidenceStore::open(temp.path())?;
             let id = store.archive_capture(&capture)?;
             let report = store.verify(&id)?;
-            assert_eq!(report.provider_count, 1);
-            assert_eq!(report.payload_count, 1);
-            assert_eq!(report.price_row_count, 1);
-            assert_eq!(report.split_row_count, 1);
-            let hash = store.replay(&id)?.payload_hashes["sample"][0].clone();
+            check_eq!(report.provider_count, 1);
+            check_eq!(report.payload_count, 1);
+            check_eq!(report.price_row_count, 1);
+            check_eq!(report.split_row_count, 1);
+            let hash = store
+                .replay(&id)?
+                .payload_hashes
+                .get("sample")
+                .and_then(|hashes| hashes.first())
+                .ok_or_else(|| std::io::Error::other("missing sample hash"))?
+                .clone();
             (id, hash)
         };
         let mut store = MarketEvidenceStore::open(temp.path())?;
         let replay = store.replay(&id)?;
-        assert_eq!(
-            replay.capture.providers[0].coverage,
-            capture.providers[0].coverage
+        check_eq!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .coverage,
+            capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .coverage
         );
-        assert_eq!(replay.payload_hashes["sample"][0], expected_hash);
-        assert_eq!(store.archive_capture(&capture)?, id);
+        check_eq!(
+            *replay
+                .payload_hashes
+                .get("sample")
+                .and_then(|hashes| hashes.first())
+                .ok_or_else(|| std::io::Error::other("missing sample hash"))?,
+            expected_hash
+        );
+        check_eq!(store.archive_capture(&capture)?, id);
         let out = temp.path().join("export");
         store.export_by_id(&id, &out)?;
         let payload = fs::read(object_path(&out.join("payloads"), &expected_hash)?)?;
-        assert_eq!(sha256(&payload), expected_hash);
+        check_eq!(sha256(&payload), expected_hash);
         Ok(())
     }
 
@@ -2660,7 +2682,11 @@ mod tests {
     fn dataset_qualified_same_code_gaps_are_both_indexed() -> Result<()> {
         let temp = tempdir()?;
         let mut capture = sample_capture("2026-12-07T12:00:00Z");
-        capture.providers[0].gaps = vec![
+        capture
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .gaps = vec![
             EvidenceGap {
                 code: "missing_credential".into(),
                 detail: "[prices] EODHD_API_KEY is missing; no request sent".into(),
@@ -2674,7 +2700,19 @@ mod tests {
         let id = store.archive_capture(&capture)?;
         store.verify(&id)?;
         let replay = store.replay(&id)?;
-        assert_eq!(replay.capture.providers[0].gaps, capture.providers[0].gaps);
+        check_eq!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .gaps,
+            capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .gaps
+        );
         Ok(())
     }
 
@@ -2686,12 +2724,25 @@ mod tests {
             code: "provider_not_configured".into(),
             detail: "credential unavailable".into(),
         };
-        capture.providers[0].gaps = vec![gap.clone(), gap];
+        capture
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .gaps = vec![gap.clone(), gap];
         let mut store = MarketEvidenceStore::open(temp.path())?;
         let id = store.archive_capture(&capture)?;
         store.verify(&id)?;
         let replay = store.replay(&id)?;
-        assert_eq!(replay.capture.providers[0].gaps.len(), 1);
+        check_eq!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .gaps
+                .len(),
+            1
+        );
         Ok(())
     }
 
@@ -2702,18 +2753,29 @@ mod tests {
         let future = "2026-12-07T12:05:00Z";
         {
             let mut store = MarketEvidenceStore::open(temp.path())?;
-            assert!(store.reserve_request(MarketProvider::Fmp, now)?);
+            check!(store.reserve_request(MarketProvider::Fmp, now)?);
             store.register_cooldown(MarketProvider::Fmp, Some(future))?;
         }
         let mut store = MarketEvidenceStore::open(temp.path())?;
-        assert!(!store.reserve_request(MarketProvider::Fmp, now)?);
-        assert!(store.reserve_request(MarketProvider::Fmp, "2026-12-07T12:06:00Z")?);
+        check!(!store.reserve_request(MarketProvider::Fmp, now)?);
+        check!(store.reserve_request(MarketProvider::Fmp, "2026-12-07T12:06:00Z")?);
         let capture = sample_capture(now);
-        assert!(matches!(
-            capture.providers[0].coverage,
+        check!(matches!(
+            capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .coverage,
             CoverageState::Unknown { .. }
         ));
-        assert!(capture.providers[0].splits.len() > 0);
+        check!(
+            !capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .splits
+                .is_empty()
+        );
         Ok(())
     }
 
@@ -2724,10 +2786,10 @@ mod tests {
         let capture = sample_capture("2026-12-07T12:00:00Z");
         let a = store.archive_capture(&capture)?;
         let b = store.archive_capture(&capture)?;
-        assert_eq!(a, b);
+        check_eq!(a, b);
         let comparison = store.compare(&a, &b)?;
-        assert!(comparison.price_differences.is_empty());
-        assert!(comparison.split_differences.is_empty());
+        check!(comparison.price_differences.is_empty());
+        check!(comparison.split_differences.is_empty());
         Ok(())
     }
 
@@ -2739,23 +2801,48 @@ mod tests {
         let left_id = store.archive_capture(&left)?;
         let mut right = sample_capture("2026-12-07T12:05:00Z");
         right.from_date = "2020-08-27".into();
-        right.providers[0].coverage = CoverageState::Partial {
+        right
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .coverage = CoverageState::Partial {
             from_date: Some("2020-08-28".into()),
             through_date: Some("2020-08-31".into()),
             reason: "coverage has a known gap".into(),
         };
         let replacement = b"{\"bars\":[],\"splits\":[],\"audit\":1}".to_vec();
         let new_hash = sha256(&replacement);
-        right.providers[0].payloads[0].bytes = replacement;
-        right.providers[0].prices[0].payload_sha256 = new_hash.clone();
-        right.providers[0].splits[0].payload_sha256 = new_hash;
+        right
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .payloads
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing payloads"))?
+            .bytes = replacement;
+        right
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .prices
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing prices"))?
+            .payload_sha256 = new_hash.clone();
+        right
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .splits
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing splits"))?
+            .payload_sha256 = new_hash;
         let right_id = store.archive_capture(&right)?;
         let comparison = store.compare(&left_id, &right_id)?;
-        assert!(comparison.price_differences.is_empty());
-        assert!(comparison.split_differences.is_empty());
-        assert!(!comparison.provider_evidence_differences.is_empty());
-        assert!(!comparison.provider_payload_differences.is_empty());
-        assert_ne!(comparison.left_window, comparison.right_window);
+        check!(comparison.price_differences.is_empty());
+        check!(comparison.split_differences.is_empty());
+        check!(!comparison.provider_evidence_differences.is_empty());
+        check!(!comparison.provider_payload_differences.is_empty());
+        check_ne!(comparison.left_window, comparison.right_window);
         Ok(())
     }
 
@@ -2790,14 +2877,40 @@ mod tests {
         };
         let id = store.archive_capture(&capture)?;
         let replay = store.replay(&id)?;
-        assert_eq!(replay.capture.providers[0].state, ProviderState::Skipped);
-        assert!(matches!(
-            replay.capture.providers[0].coverage,
+        check_eq!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .state,
+            ProviderState::Skipped
+        );
+        check!(matches!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .coverage,
             CoverageState::Unknown { .. }
         ));
-        assert!(replay.capture.providers[0].splits.is_empty());
-        assert!(matches!(
-            replay.capture.providers[0].close_date_validation,
+        check!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .splits
+                .is_empty()
+        );
+        check!(matches!(
+            replay
+                .capture
+                .providers
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing providers"))?
+                .close_date_validation,
             CloseDateValidation::NotRequested { .. }
         ));
         store.verify(&id)?;
@@ -2809,10 +2922,16 @@ mod tests {
         let temp = tempdir()?;
         let mut store = MarketEvidenceStore::open(temp.path())?;
         let id = store.archive_capture(&sample_capture("2026-12-07T12:00:00Z"))?;
-        let hash = store.replay(&id)?.payload_hashes["sample"][0].clone();
+        let hash = store
+            .replay(&id)?
+            .payload_hashes
+            .get("sample")
+            .and_then(|hashes| hashes.first())
+            .ok_or_else(|| std::io::Error::other("missing sample hash"))?
+            .clone();
         let path = object_path(&store.root.join("payloads"), &hash)?;
         fs::write(path, b"tampered")?;
-        assert!(matches!(store.verify(&id), Err(Error::Integrity(_))));
+        check!(matches!(store.verify(&id), Err(Error::Integrity(_))));
         Ok(())
     }
 
@@ -2844,7 +2963,7 @@ mod tests {
             ],
         };
         let id = store.begin_roster(&roster)?;
-        assert_eq!(store.verify_roster(&id)?.status, RosterStatus::Incomplete);
+        check_eq!(store.verify_roster(&id)?.status, RosterStatus::Incomplete);
         let capture_id = store.archive_capture(&sample_capture("2026-12-07T12:00:00Z"))?;
         store.record_roster_row(
             &id,
@@ -2854,7 +2973,7 @@ mod tests {
             None,
             "2026-12-07T12:01:00Z",
         )?;
-        assert_eq!(store.finalize_roster(&id)?, RosterStatus::Incomplete);
+        check_eq!(store.finalize_roster(&id)?, RosterStatus::Incomplete);
         store.record_roster_row(
             &id,
             1,
@@ -2863,18 +2982,18 @@ mod tests {
             Some("non-equity row"),
             "2026-12-07T12:02:00Z",
         )?;
-        assert_eq!(store.finalize_roster(&id)?, RosterStatus::Complete);
+        check_eq!(store.finalize_roster(&id)?, RosterStatus::Complete);
         let report = store.verify_roster(&id)?;
-        assert_eq!(report.expected, 2);
-        assert_eq!(report.processed, 2);
-        assert_eq!(report.captured, 1);
-        assert_eq!(report.excluded, 1);
+        check_eq!(report.expected, 2);
+        check_eq!(report.processed, 2);
+        check_eq!(report.captured, 1);
+        check_eq!(report.excluded, 1);
         let roster_replay = store.roster(&id)?;
-        assert_eq!(roster_replay.source_bytes, roster.source.bytes);
-        assert_eq!(roster_replay.rows.len(), 2);
+        check_eq!(roster_replay.source_bytes, roster.source.bytes);
+        check_eq!(roster_replay.rows.len(), 2);
         drop(store);
         let read = MarketEvidenceStore::open_read_only(temp.path())?;
-        assert_eq!(read.verify_roster(&id)?.status, RosterStatus::Complete);
+        check_eq!(read.verify_roster(&id)?.status, RosterStatus::Complete);
         Ok(())
     }
 
@@ -2920,7 +3039,10 @@ mod tests {
 
         let mut missing_credentials = sample_capture(captured_at);
         missing_credentials.symbol = "O".into();
-        let provider = &mut missing_credentials.providers[0];
+        let provider = missing_credentials
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?;
         provider.state = ProviderState::NotConfigured;
         provider.detail = Some("required provider credentials are absent".into());
         provider.close_date_validation = CloseDateValidation::Unavailable {
@@ -2950,7 +3072,7 @@ mod tests {
             captured_at,
         )?;
         let success_id = store.archive_capture(&sample_capture(captured_at))?;
-        assert!(matches!(
+        check!(matches!(
             store.record_roster_row(
                 &roster_id,
                 1,
@@ -2986,26 +3108,43 @@ mod tests {
             captured_at,
         )?;
 
-        assert_eq!(
+        check_eq!(
             store.finalize_roster(&roster_id)?,
             RosterStatus::CompleteWithGaps
         );
         let report = store.verify_roster(&roster_id)?;
-        assert_eq!((report.expected, report.processed), (4, 4));
-        assert_eq!(
+        check_eq!((report.expected, report.processed), (4, 4));
+        check_eq!(
             (report.blocked, report.excluded, report.captured),
             (2, 1, 1)
         );
         let replay = store.roster(&roster_id)?;
-        assert_eq!(
-            replay.rows[0].receipt_id.as_deref(),
+        check_eq!(
+            replay
+                .rows
+                .first()
+                .ok_or_else(|| std::io::Error::other("missing rows"))?
+                .receipt_id
+                .as_deref(),
             Some(missing_id.as_str())
         );
-        assert_eq!(
-            replay.rows[1].receipt_id.as_deref(),
+        check_eq!(
+            replay
+                .rows
+                .get(1)
+                .ok_or_else(|| std::io::Error::other("missing rows"))?
+                .receipt_id
+                .as_deref(),
             Some(missing_id.as_str())
         );
-        assert_eq!(replay.rows[2].receipt_id, None);
+        check_eq!(
+            replay
+                .rows
+                .get(2)
+                .ok_or_else(|| std::io::Error::other("missing rows"))?
+                .receipt_id,
+            None
+        );
         Ok(())
     }
 
@@ -3013,9 +3152,16 @@ mod tests {
     fn raw_usd_usable_flag_rejects_adjusted_and_foreign_rows() -> Result<()> {
         let temp = tempdir()?;
         let mut capture = sample_capture("2026-12-07T12:00:00Z");
-        capture.providers[0].prices[0].basis = PriceBasis::SplitAdjusted;
+        capture
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .prices
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing prices"))?
+            .basis = PriceBasis::SplitAdjusted;
         let mut store = MarketEvidenceStore::open(temp.path())?;
-        assert!(matches!(
+        check!(matches!(
             store.archive_capture(&capture),
             Err(Error::Invalid(_))
         ));
@@ -3044,7 +3190,7 @@ mod tests {
         };
         let roster_id = store.begin_roster(&definition)?;
         let wrong_time = store.archive_capture(&sample_capture("2026-12-07T12:01:00Z"))?;
-        assert!(matches!(
+        check!(matches!(
             store.record_roster_row(
                 &roster_id,
                 0,
@@ -3056,9 +3202,13 @@ mod tests {
             Err(Error::Integrity(_))
         ));
         let mut wrong_provider = sample_capture("2026-12-07T12:00:00Z");
-        wrong_provider.providers[0].provider = "other".into();
+        wrong_provider
+            .providers
+            .first_mut()
+            .ok_or_else(|| std::io::Error::other("missing providers"))?
+            .provider = "other".into();
         let wrong_provider = store.archive_capture(&wrong_provider)?;
-        assert!(matches!(
+        check!(matches!(
             store.record_roster_row(
                 &roster_id,
                 0,
@@ -3069,7 +3219,7 @@ mod tests {
             ),
             Err(Error::Integrity(_))
         ));
-        assert_eq!(
+        check_eq!(
             store.verify_roster(&roster_id)?.status,
             RosterStatus::Incomplete
         );
@@ -3080,21 +3230,21 @@ mod tests {
     fn stale_reservation_owner_cannot_clear_new_owner_and_cooldown_only_extends() -> Result<()> {
         let temp = tempdir()?;
         let mut first = MarketEvidenceStore::open(temp.path())?;
-        assert!(first.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:00Z")?);
+        check!(first.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:00Z")?);
         let mut second = MarketEvidenceStore::open(temp.path())?;
-        assert!(second.reserve_request(MarketProvider::Fmp, "2026-12-07T12:03:00Z")?);
+        check!(second.reserve_request(MarketProvider::Fmp, "2026-12-07T12:03:00Z")?);
         first.finish_request(MarketProvider::Fmp)?;
         let mut third = MarketEvidenceStore::open(temp.path())?;
-        assert!(!third.reserve_request(MarketProvider::Fmp, "2026-12-07T12:03:01Z")?);
+        check!(!third.reserve_request(MarketProvider::Fmp, "2026-12-07T12:03:01Z")?);
         second.finish_request(MarketProvider::Fmp)?;
-        assert!(third.reserve_request(MarketProvider::Fmp, "2026-12-07T12:03:02Z")?);
+        check!(third.reserve_request(MarketProvider::Fmp, "2026-12-07T12:03:02Z")?);
         third.register_cooldown(MarketProvider::TwelveData, Some("2026-12-07T12:20:00Z"))?;
         third.register_cooldown(MarketProvider::TwelveData, Some("2026-12-07T12:10:00Z"))?;
-        assert!(!third.reserve_request(MarketProvider::TwelveData, "2026-12-07T12:15:00Z")?);
+        check!(!third.reserve_request(MarketProvider::TwelveData, "2026-12-07T12:15:00Z")?);
         third.register_cooldown(MarketProvider::TwelveData, None)?;
-        assert!(!third.reserve_request(MarketProvider::TwelveData, "2030-01-01T00:00:00Z")?);
+        check!(!third.reserve_request(MarketProvider::TwelveData, "2030-01-01T00:00:00Z")?);
         third.clear_cooldown(MarketProvider::TwelveData)?;
-        assert!(third.reserve_request(MarketProvider::TwelveData, "2030-01-01T00:00:01Z")?);
+        check!(third.reserve_request(MarketProvider::TwelveData, "2030-01-01T00:00:01Z")?);
         Ok(())
     }
 
@@ -3102,11 +3252,11 @@ mod tests {
     fn read_only_open_does_not_create_an_archive() -> Result<()> {
         let temp = tempdir()?;
         let root = temp.path().join("missing");
-        assert!(matches!(
+        check!(matches!(
             MarketEvidenceStore::open_read_only(&root),
             Err(Error::NotFound(_))
         ));
-        assert!(!root.exists());
+        check!(!root.exists());
         Ok(())
     }
 
@@ -3122,14 +3272,14 @@ mod tests {
 
         let archive = temp.path().join("market-evidence");
         let database = archive.join("index.sqlite3");
-        assert!(!sidecar_path(&database, "-wal").exists());
-        assert!(!sidecar_path(&database, "-shm").exists());
+        check!(!sidecar_path(&database, "-wal").exists());
+        check!(!sidecar_path(&database, "-shm").exists());
         fs::set_permissions(&database, fs::Permissions::from_mode(0o400))?;
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o500))?;
         let result = MarketEvidenceStore::open_read_only(temp.path())?.verify(&id);
         fs::set_permissions(&archive, fs::Permissions::from_mode(0o700))?;
         fs::set_permissions(&database, fs::Permissions::from_mode(0o600))?;
-        assert!(result.is_ok());
+        check!(result.is_ok());
         Ok(())
     }
 
@@ -3140,7 +3290,7 @@ mod tests {
         writer.archive_capture(&sample_capture("2026-12-07T12:00:00Z"))?;
         let reader = MarketEvidenceStore::open_read_only(temp.path())?;
         let second = writer.archive_capture(&sample_capture("2026-12-07T12:01:00Z"))?;
-        assert!(reader.verify(&second).is_ok());
+        check!(reader.verify(&second).is_ok());
         Ok(())
     }
 
@@ -3149,14 +3299,14 @@ mod tests {
         let temp = tempdir()?;
         let mut first = MarketEvidenceStore::open(temp.path())?;
         let requested_at = "2026-12-07T12:00:00Z";
-        assert!(first.reserve_request(MarketProvider::Fmp, requested_at)?);
+        check!(first.reserve_request(MarketProvider::Fmp, requested_at)?);
         first.finish_request(MarketProvider::Fmp)?;
         let mut second = MarketEvidenceStore::open(temp.path())?;
         let started = std::time::Instant::now();
-        assert!(second.reserve_request(MarketProvider::Fmp, requested_at)?);
-        assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+        check!(second.reserve_request(MarketProvider::Fmp, requested_at)?);
+        check!(started.elapsed() >= std::time::Duration::from_secs(1));
         second.finish_request(MarketProvider::Fmp)?;
-        assert!(second.reserve_request(MarketProvider::Eodhd, "2026-12-07T12:00:00Z")?);
+        check!(second.reserve_request(MarketProvider::Eodhd, "2026-12-07T12:00:00Z")?);
         second.finish_request(MarketProvider::Eodhd)?;
         Ok(())
     }
@@ -3166,10 +3316,10 @@ mod tests {
         let temp = tempdir()?;
         let mut store_a = MarketEvidenceStore::open(temp.path())?;
         let mut store_b = MarketEvidenceStore::open(temp.path())?;
-        assert!(store_a.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:00Z")?);
-        assert!(!store_b.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:05Z")?);
+        check!(store_a.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:00Z")?);
+        check!(!store_b.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:05Z")?);
         store_a.clear_cooldown(MarketProvider::Fmp)?;
-        assert!(store_b.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:06Z")?);
+        check!(store_b.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:06Z")?);
         store_b.finish_request(MarketProvider::Fmp)?;
         Ok(())
     }
@@ -3179,28 +3329,28 @@ mod tests {
         let temp = tempdir()?;
         let mut store_a = MarketEvidenceStore::open(temp.path())?;
         let mut store_b = MarketEvidenceStore::open(temp.path())?;
-        assert!(store_a.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:00Z")?);
-        assert!(store_a.confirm_request(MarketProvider::Fmp, "2026-12-07T12:00:10Z")?);
+        check!(store_a.reserve_request(MarketProvider::Fmp, "2026-12-07T12:00:00Z")?);
+        check!(store_a.confirm_request(MarketProvider::Fmp, "2026-12-07T12:00:10Z")?);
         // After 120s reservation expiry, confirm_request fences store_a and clears its token.
-        assert!(!store_a.confirm_request(MarketProvider::Fmp, "2026-12-07T12:05:00Z")?);
+        check!(!store_a.confirm_request(MarketProvider::Fmp, "2026-12-07T12:05:00Z")?);
         // Re-acquire and let store_b supersede after expiry.
-        assert!(store_a.reserve_request(MarketProvider::Fmp, "2026-12-07T12:06:00Z")?);
-        assert!(store_b.reserve_request(MarketProvider::Fmp, "2026-12-07T12:10:00Z")?);
-        assert!(!store_a.confirm_request(MarketProvider::Fmp, "2026-12-07T12:10:05Z")?);
+        check!(store_a.reserve_request(MarketProvider::Fmp, "2026-12-07T12:06:00Z")?);
+        check!(store_b.reserve_request(MarketProvider::Fmp, "2026-12-07T12:10:00Z")?);
+        check!(!store_a.confirm_request(MarketProvider::Fmp, "2026-12-07T12:10:05Z")?);
         // store_b's newer reservation must remain intact.
-        assert!(store_b.confirm_request(MarketProvider::Fmp, "2026-12-07T12:10:06Z")?);
+        check!(store_b.confirm_request(MarketProvider::Fmp, "2026-12-07T12:10:06Z")?);
         store_b.finish_request(MarketProvider::Fmp)?;
         Ok(())
     }
 
     #[test]
     fn empty_roster_states_are_incomplete() -> Result<()> {
-        assert_eq!(roster_status_from_states(&[])?, RosterStatus::Incomplete);
-        assert_eq!(
+        check_eq!(roster_status_from_states(&[])?, RosterStatus::Incomplete);
+        check_eq!(
             roster_status_from_states(&["captured".into()])?,
             RosterStatus::Complete
         );
-        assert_eq!(
+        check_eq!(
             roster_status_from_states(&["captured".into(), "failed".into()])?,
             RosterStatus::CompleteWithGaps
         );
@@ -3217,7 +3367,7 @@ mod tests {
         let payload_bytes = b"symbol,name\nAAPL,Apple\n".to_vec();
         let hash = sha256(&payload_bytes);
         let obj = object_path(&temp.path().join("market-evidence/payloads"), &hash)?;
-        assert!(!obj.exists());
+        check!(!obj.exists());
 
         let mut reader = MarketEvidenceStore::open_read_only(temp.path())?;
         let def = RosterDefinition {
@@ -3236,8 +3386,8 @@ mod tests {
                 classification: Some("equity".into()),
             }],
         };
-        assert!(matches!(reader.begin_roster(&def), Err(Error::Invalid(_))));
-        assert!(!obj.exists());
+        check!(matches!(reader.begin_roster(&def), Err(Error::Invalid(_))));
+        check!(!obj.exists());
         Ok(())
     }
 
@@ -3255,7 +3405,7 @@ mod tests {
             }
         }
         let id = store.archive_capture(&capture)?;
-        assert!(store.verify(&id).is_ok());
+        check!(store.verify(&id).is_ok());
         Ok(())
     }
 }

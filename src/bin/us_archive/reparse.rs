@@ -98,11 +98,11 @@ mod tests {
             db.query_row("select state,parsed_hash from jobs", [], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?;
-        assert_eq!(state, "review");
-        assert_ne!(hash, old);
-        assert!(!store.load(&old)?.is_empty());
+        check_eq!(state, "review");
+        check_ne!(hash, old);
+        check!(!store.load(&old)?.is_empty());
         run(&mut db, &store, &forms)?;
-        assert_eq!(
+        check_eq!(
             db.query_row(
                 "select count(*) from parse_revisions where previous_hash=? and new_hash=?",
                 params![old, hash],
@@ -111,8 +111,8 @@ mod tests {
             1
         );
         std::fs::write(temp.path().join(&body).with_extension("gz"), b"bad archive")?;
-        assert!(run(&mut db, &store, &forms).is_err());
-        assert_eq!(
+        check!(run(&mut db, &store, &forms).is_err());
+        check_eq!(
             db.query_row("select parsed_hash from jobs", [], |r| r
                 .get::<_, String>(0))?,
             hash

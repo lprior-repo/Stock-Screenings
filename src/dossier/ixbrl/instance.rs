@@ -264,15 +264,15 @@ mod tests {
     #[test]
     fn standalone_preserves_signed_base_units_and_requires_matching_cover() -> Result<()> {
         let doc = parse(RAW.as_bytes())?;
-        assert_eq!(doc.units.get("s").map(String::as_str), Some("xbrli:shares"));
-        assert_eq!(
+        check_eq!(doc.units.get("s").map(String::as_str), Some("xbrli:shares"));
+        check_eq!(
             doc.facts
                 .iter()
                 .find(|v| v.concept == "us-gaap:Assets")
                 .and_then(|v| v.amount),
             Some(Decimal::from(-42000))
         );
-        assert!(
+        check!(
             doc.facts
                 .last()
                 .is_some_and(|f| f.nil && f.amount.is_none())
@@ -292,10 +292,10 @@ mod tests {
             RAW.replace("<instant>2017-12-31", "<instant>2016-12-31")
                 .as_bytes(),
         )?;
-        assert!(verify(&wrong, &filing, "0000000001").is_err());
-        assert!(verify(&doc, &filing, "0000000002").is_err());
+        check!(verify(&wrong, &filing, "0000000001").is_err());
+        check!(verify(&doc, &filing, "0000000002").is_err());
         filing.form = "10-K/A".into();
-        assert!(verify(&doc, &filing, "0000000001").is_err());
+        check!(verify(&doc, &filing, "0000000001").is_err());
         Ok(())
     }
 

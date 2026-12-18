@@ -1,4 +1,9 @@
 //! Reconcile annual review rows against the SEC filing detail and archived primary.
+#[cfg(test)]
+#[macro_use]
+#[path = "../../tests/support/checks.rs"]
+mod test_checks;
+
 #[path = "annual_review/attribution.rs"]
 mod attribution;
 #[path = "annual_review/dispositions.rs"]

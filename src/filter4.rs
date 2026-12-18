@@ -2707,7 +2707,7 @@ mod tests {
     fn cpi_entry(year: i32, month: u8, amount: i64) -> CpiMonth {
         (
             (year, month),
-            year * 12 + i32::from(month),
+            year.saturating_mul(12).saturating_add(i32::from(month)),
             Decimal::new(amount, 0),
         )
     }

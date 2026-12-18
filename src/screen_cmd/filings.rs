@@ -283,37 +283,6 @@ pub(super) fn review(
     Ok(reviews)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn index_preserves_material_events_without_primary_text() {
-        let mut review = Review::default();
-        review.index_events(&model::FilingEvidence {
-            form: "8-K/A".into(),
-            accession: "ref".into(),
-            filing_date: "2026-01-01".into(),
-            report_date: None,
-            primary_document: "missing.htm".into(),
-            items: Some("2.02, 4.02, 1.03".into()),
-            amended_annual: false,
-            non_reliance: false,
-        });
-        assert!(
-            review
-                .blockers
-                .contains("ref non-reliance notice requires reconciliation")
-        );
-        assert!(
-            review
-                .blockers
-                .contains("ref material event 1.03 requires review")
-        );
-        assert_eq!(review.blockers.len(), 2);
-    }
-}
-
 /// Resolve only a unique indexed same-issuer original explicitly cited by
 /// filing date. Keep an inconsistent XBRL amendment flag as a blocking issue.
 fn cited_original<'a>(
@@ -351,4 +320,35 @@ fn cited_original<'a>(
         .next()
         .is_none()
         .then_some(original.accession.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_preserves_material_events_without_primary_text() {
+        let mut review = Review::default();
+        review.index_events(&model::FilingEvidence {
+            form: "8-K/A".into(),
+            accession: "ref".into(),
+            filing_date: "2026-01-01".into(),
+            report_date: None,
+            primary_document: "missing.htm".into(),
+            items: Some("2.02, 4.02, 1.03".into()),
+            amended_annual: false,
+            non_reliance: false,
+        });
+        assert!(
+            review
+                .blockers
+                .contains("ref non-reliance notice requires reconciliation")
+        );
+        assert!(
+            review
+                .blockers
+                .contains("ref material event 1.03 requires review")
+        );
+        assert_eq!(review.blockers.len(), 2);
+    }
 }

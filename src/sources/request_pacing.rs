@@ -267,23 +267,23 @@ mod tests {
     #[test]
     fn shared_gate_honors_spacing_and_does_not_shorten_cooldown() -> Result<()> {
         let gate = RequestPacing::new(Duration::from_secs(60));
-        assert!(matches!(gate.reserve_once()?, Reservation::Start));
-        assert!(matches!(gate.reserve_once()?, Reservation::Wait));
+        check!(matches!(gate.reserve_once()?, Reservation::Start));
+        check!(matches!(gate.reserve_once()?, Reservation::Wait));
 
         let later = Instant::now()
             .checked_add(Duration::from_secs(120))
             .ok_or_else(|| Error::Limit("test cooldown deadline".into()))?;
         gate.apply_cooldown(Some(later))?;
         gate.apply_cooldown(Some(Instant::now()))?;
-        assert!(matches!(gate.reserve_once()?, Reservation::Hold));
-        assert!(gate.active_cooldown()?.is_some());
+        check!(matches!(gate.reserve_once()?, Reservation::Hold));
+        check!(gate.active_cooldown()?.is_some());
         Ok(())
     }
 
     #[test]
     fn queued_waiter_wakes_immediately_when_cooldown_applied() -> Result<()> {
         let gate = std::sync::Arc::new(RequestPacing::new(Duration::from_secs(30)));
-        assert!(gate.reserve()?.is_none());
+        check!(gate.reserve()?.is_none());
         let waiter_gate = std::sync::Arc::clone(&gate);
         let handle = std::thread::spawn(move || waiter_gate.reserve());
         std::thread::sleep(Duration::from_millis(25));
@@ -292,8 +292,8 @@ mod tests {
         let waited = handle
             .join()
             .map_err(|_| Error::Integrity("waiter panicked".into()))??;
-        assert!(waited.is_some());
-        assert!(started.elapsed() < Duration::from_secs(2));
+        check!(waited.is_some());
+        check!(started.elapsed() < Duration::from_secs(2));
         Ok(())
     }
 
@@ -304,10 +304,10 @@ mod tests {
             .checked_add(Duration::from_millis(40))
             .ok_or_else(|| Error::Limit("test short cooldown deadline".into()))?;
         gate.apply_cooldown(Some(short_until))?;
-        assert!(gate.active_cooldown()?.is_none());
+        check!(gate.active_cooldown()?.is_none());
         let started = Instant::now();
-        assert!(gate.reserve()?.is_none());
-        assert!(started.elapsed() >= Duration::from_millis(30));
+        check!(gate.reserve()?.is_none());
+        check!(started.elapsed() >= Duration::from_millis(30));
         Ok(())
     }
 }

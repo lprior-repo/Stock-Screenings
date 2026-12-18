@@ -5,6 +5,11 @@
 //! 4. Partitioned Merkle store (`partition-snapshot`, `verify-partition`) and two-stage funnel CLI
 //! 5. Filter 4 deterministic maintenance CapEx, 25% stress test, SIC P/B, P/E*P/B exemption, and mispricing pre-tags
 
+#[cfg(test)]
+#[macro_use]
+#[path = "support/checks.rs"]
+mod test_checks;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
@@ -356,8 +361,8 @@ fn area1_us_universe_filter_cik_grouping_and_investable_tiering() -> Result<()> 
         "sec/files/company_tickers_exchange.json",
         sec_json,
     )?)?;
-    assert_eq!(sec_entries.len(), 5);
-    assert_eq!(
+    check_eq!(sec_entries.len(), 5);
+    check_eq!(
         sec_entries.first().map(|e| e.cik.as_str()),
         Some("0001652044")
     );
@@ -439,7 +444,7 @@ fn area1_us_universe_filter_cik_grouping_and_investable_tiering() -> Result<()> 
         .iter()
         .map(|l| l.ticker.as_str())
         .collect();
-    assert_eq!(domestic_tickers, vec!["AAPL", "GOOG", "GOOGL"]);
+    check_eq!(domestic_tickers, vec!["AAPL", "GOOG", "GOOGL"]);
 
     for (ticker, prefix) in [
         ("QQQ", "excluded_etf_or_nextshares"),
@@ -457,7 +462,7 @@ fn area1_us_universe_filter_cik_grouping_and_investable_tiering() -> Result<()> 
             .iter()
             .find(|e| e.ticker.as_deref() == Some(ticker))
             .ok_or_else(|| Error::Invalid(format!("expected {ticker} to be excluded")))?;
-        assert!(item.reason.starts_with(prefix), "{ticker}: {}", item.reason);
+        check!(item.reason.starts_with(prefix), "{ticker}: {}", item.reason);
     }
 
     let with_foreign = filter_us_operating_equities(
@@ -474,26 +479,26 @@ fn area1_us_universe_filter_cik_grouping_and_investable_tiering() -> Result<()> 
         .iter()
         .map(|l| l.ticker.as_str())
         .collect();
-    assert_eq!(foreign_tickers, vec!["AAPL", "FORN", "GOOG", "GOOGL"]);
+    check_eq!(foreign_tickers, vec!["AAPL", "FORN", "GOOG", "GOOGL"]);
 
     let groups = group_by_cik(&domestic.listings)?;
-    assert_eq!(groups.len(), 2);
+    check_eq!(groups.len(), 2);
     let goog = groups
         .iter()
         .find(|g| g.cik() == Some("0001652044"))
         .ok_or_else(|| Error::Invalid("missing Alphabet CIK group".into()))?;
-    assert_eq!(goog.issuer_id(), "cik:0001652044");
-    assert_eq!(goog.share_class_count(), 2);
-    assert_eq!(goog.primary_ticker, "GOOG");
+    check_eq!(goog.issuer_id(), "cik:0001652044");
+    check_eq!(goog.share_class_count(), 2);
+    check_eq!(goog.primary_ticker, "GOOG");
 
-    assert_eq!(
+    check_eq!(
         sum_class_market_caps(&[
             Decimal::from(120_000_000_000_i64),
             Decimal::from(90_000_000_000_i64)
         ]),
         Some((Decimal::from(210_000_000_000_i64), MarketCapTier::Mega))
     );
-    assert_eq!(sum_class_market_caps(&[Decimal::MAX, Decimal::ONE]), None);
+    check_eq!(sum_class_market_caps(&[Decimal::MAX, Decimal::ONE]), None);
 
     for (cap, tier) in [
         (200_000_000_000_i64, MarketCapTier::Mega),
@@ -503,19 +508,19 @@ fn area1_us_universe_filter_cik_grouping_and_investable_tiering() -> Result<()> 
         (50_000_000_i64, MarketCapTier::Micro),
         (49_999_999_i64, MarketCapTier::Nano),
     ] {
-        assert_eq!(MarketCapTier::from_market_cap(Decimal::from(cap)), tier);
+        check_eq!(MarketCapTier::from_market_cap(Decimal::from(cap)), tier);
     }
 
     let floor = Some(Decimal::from(50_000_000_i64));
-    assert!(!is_investable_for_ranking(
+    check!(!is_investable_for_ranking(
         Some(Decimal::from(49_999_999_i64)),
         floor
     ));
-    assert!(is_investable_for_ranking(
+    check!(is_investable_for_ranking(
         Some(Decimal::from(50_000_000_i64)),
         floor
     ));
-    assert!(!is_investable_for_ranking(None, floor));
+    check!(!is_investable_for_ranking(None, floor));
     Ok(())
 }
 
@@ -580,23 +585,23 @@ fn area2_cli_sec_bulk_ingest_and_daily_delta() -> Result<()> {
         ],
     )?;
     let ingest_stdout = stdout_utf8(&ingest_out, "sec-bulk-ingest")?;
-    assert!(ingest_stdout.contains("Submissions bulk ingest: 1 issuer(s), 4 filing(s)"));
-    assert!(ingest_stdout.contains("CompanyFacts bulk ingest: 1 issuer(s), 1 fact(s)"));
+    check!(ingest_stdout.contains("Submissions bulk ingest: 1 issuer(s), 4 filing(s)"));
+    check!(ingest_stdout.contains("CompanyFacts bulk ingest: 1 issuer(s), 1 fact(s)"));
 
     let db_path = store_root.join("sec_bulk.sqlite3");
     let bulk_store = SecBulkStore::open(&db_path)?;
-    assert_eq!(bulk_store.issuer_count()?, 1);
+    check_eq!(bulk_store.issuer_count()?, 1);
     let issuer = bulk_store
         .issuer("0000000001")?
         .ok_or_else(|| Error::Invalid("missing ingested issuer".into()))?;
-    assert_eq!(issuer.entity_name, "Example Utility Corp.");
-    assert_eq!(issuer.sic.as_deref(), Some("4911"));
-    assert_eq!(bulk_store.filings_for_cik("0000000001")?.len(), 4);
+    check_eq!(issuer.entity_name, "Example Utility Corp.");
+    check_eq!(issuer.sic.as_deref(), Some("4911"));
+    check_eq!(bulk_store.filings_for_cik("0000000001")?.len(), 4);
     let facts = bulk_store.facts_for_cik("0000000001", "Revenues")?;
-    assert_eq!(facts.len(), 1);
-    assert_eq!(facts.first().map(|f| f.val.as_str()), Some("1250000000"));
-    assert!(bulk_store.watermark(BulkFeed::Submissions)?.is_some());
-    assert!(bulk_store.watermark(BulkFeed::CompanyFacts)?.is_some());
+    check_eq!(facts.len(), 1);
+    check_eq!(facts.first().map(|f| f.val.as_str()), Some("1250000000"));
+    check!(bulk_store.watermark(BulkFeed::Submissions)?.is_some());
+    check!(bulk_store.watermark(BulkFeed::CompanyFacts)?.is_some());
 
     fs::write(
         &idx_path,
@@ -632,8 +637,8 @@ fn area2_cli_sec_bulk_ingest_and_daily_delta() -> Result<()> {
         ],
     )?;
     let delta: DailyDelta = serde_json::from_str(&stdout_utf8(&delta_out, "sec-daily-delta")?)?;
-    assert_eq!(delta.index_date, AS_OF);
-    assert_eq!(delta.total_rows, 8);
+    check_eq!(delta.index_date, AS_OF);
+    check_eq!(delta.total_rows, 8);
     for (cik, trigger) in [
         ("0000001001", DeltaTrigger::Annual),
         ("0000001002", DeltaTrigger::Quarterly),
@@ -642,13 +647,13 @@ fn area2_cli_sec_bulk_ingest_and_daily_delta() -> Result<()> {
         ("0000001006", DeltaTrigger::Annual),
         ("0000001007", DeltaTrigger::Annual),
     ] {
-        assert_eq!(
+        check_eq!(
             delta.affected_ciks.get(cik).map(|s| s.contains(&trigger)),
             Some(true)
         );
     }
-    assert!(!delta.affected_ciks.contains_key("0009999999"));
-    assert!(!delta.affected_ciks.contains_key("0000001005"));
+    check!(!delta.affected_ciks.contains_key("0009999999"));
+    check!(!delta.affected_ciks.contains_key("0000001005"));
     Ok(())
 }
 
@@ -680,32 +685,32 @@ fn area3_grouped_daily_prices_and_automatic_macro_defensive_lock() -> Result<()>
     let aapl = market_map
         .get("AAPL")
         .ok_or_else(|| Error::Invalid("missing AAPL grouped-daily market data".into()))?;
-    assert_eq!(aapl.price_date.as_deref(), Some(AS_OF));
-    assert_eq!(aapl.price.amount(), Some(Decimal::new(11_550, 2)));
+    check_eq!(aapl.price_date.as_deref(), Some(AS_OF));
+    check_eq!(aapl.price.amount(), Some(Decimal::new(11_550, 2)));
     let history = aapl
         .price_history
         .as_ref()
         .ok_or_else(|| Error::Invalid("missing AAPL PriceHistory".into()))?;
-    assert!(history.complete);
-    assert_eq!(
+    check!(history.complete);
+    check_eq!(
         history.raw_monthly.first().map(|m| m.close),
         Some(Decimal::new(20_000, 2))
     );
-    assert_eq!(
+    check_eq!(
         history.split_adjusted_monthly.first().map(|m| m.close),
         Some(Decimal::new(10_000, 2))
     );
-    assert!(history.daily_endpoints.iter().any(|d| d.date == AS_OF));
+    check!(history.daily_endpoints.iter().any(|d| d.date == AS_OF));
 
     let batch_tickers: Vec<String> = (0_usize..6_000_usize)
         .map(|idx| format!("T{idx:04}"))
         .collect();
     let batch_plan = plan_alpaca_batches(&batch_tickers)?;
-    assert_eq!(
+    check_eq!(
         (batch_plan.total_tickers, batch_plan.batch_count),
         (6_000, 60)
     );
-    assert!(batch_plan.batches.iter().all(|b| b.len() == 100));
+    check!(batch_plan.batches.iter().all(|b| b.len() == 100));
 
     let mut gaps = Vec::new();
     let (shiller_cape, sp500_ey) = parse_shiller_bundle_csv(
@@ -717,7 +722,7 @@ fn area3_grouped_daily_prices_and_automatic_macro_defensive_lock() -> Result<()>
         AS_OF,
         &mut gaps,
     )?;
-    assert!(gaps.is_empty());
+    check!(gaps.is_empty());
 
     let (policy, policy_bytes) = load_repo_policy()?;
     let policy_hash = sha256(&policy_bytes);
@@ -823,17 +828,17 @@ fn area3_grouped_daily_prices_and_automatic_macro_defensive_lock() -> Result<()>
         None,
         None,
     )?;
-    assert_eq!(run_high.market.defensive, Some(true));
-    assert_eq!(
+    check_eq!(run_high.market.defensive, Some(true));
+    check_eq!(
         run_high.market.tbill_series.as_deref(),
         Some(SERIES_TBILL_3M)
     );
-    assert_eq!(run_high.market.cape_used, Some(Decimal::new(3450, 2)));
-    assert_eq!(
+    check_eq!(run_high.market.cape_used, Some(Decimal::new(3450, 2)));
+    check_eq!(
         run_high.market.verified_sp500_earnings_yield,
         Some(Decimal::new(35, 3))
     );
-    assert_eq!(run_high.market.fcf_yield_hurdle, Some(Decimal::new(675, 4)));
+    check_eq!(run_high.market.fcf_yield_hurdle, Some(Decimal::new(675, 4)));
 
     // Lower IG (4.00% + 1.50% = 5.50% -> floored at 6.00%).
     let run_low = filter4::evaluate_weekly(
@@ -845,12 +850,12 @@ fn area3_grouped_daily_prices_and_automatic_macro_defensive_lock() -> Result<()>
         None,
         None,
     )?;
-    assert_eq!(run_low.market.defensive, Some(true));
-    assert_eq!(
+    check_eq!(run_low.market.defensive, Some(true));
+    check_eq!(
         run_low.market.tbill_series.as_deref(),
         Some(SERIES_TBILL_3M)
     );
-    assert_eq!(run_low.market.fcf_yield_hurdle, Some(Decimal::new(6, 2)));
+    check_eq!(run_low.market.fcf_yield_hurdle, Some(Decimal::new(6, 2)));
     Ok(())
 }
 
@@ -1041,7 +1046,7 @@ fn area4_partitioned_store_and_two_stage_funnel_end_to_end() -> Result<()> {
         )?,
         "verify-partition full",
     )?;
-    assert!(verify_all.contains("merkle_root=") && verify_all.contains("90 issuer(s)"));
+    check!(verify_all.contains("merkle_root=") && verify_all.contains("90 issuer(s)"));
 
     let verify_one = stdout_utf8(
         &run_screener(
@@ -1056,7 +1061,7 @@ fn area4_partitioned_store_and_two_stage_funnel_end_to_end() -> Result<()> {
         )?,
         "verify-partition single issuer",
     )?;
-    assert!(verify_one.contains("Verified issuer partition cik:0000001001"));
+    check!(verify_one.contains("Verified issuer partition cik:0000001001"));
 
     let stage1_str = stage1_dir
         .to_str()
@@ -1075,16 +1080,16 @@ fn area4_partitioned_store_and_two_stage_funnel_end_to_end() -> Result<()> {
         )?,
         "f4-stage1",
     )?;
-    assert!(stage1_stdout.contains("30 survivor(s), 60 rejected (of 90 issuer(s))"));
+    check!(stage1_stdout.contains("30 survivor(s), 60 rejected (of 90 issuer(s))"));
 
     let (stage1_json, stage2_plan) = (
         stage1_dir.join("stage1.json"),
         stage1_dir.join("stage2-filing-plan.json"),
     );
-    assert!(stage1_json.is_file() && stage2_plan.is_file());
+    check!(stage1_json.is_file() && stage2_plan.is_file());
 
     let stage1: Stage1FunnelResult = serde_json::from_slice(&fs::read(&stage1_json)?)?;
-    assert_eq!(
+    check_eq!(
         (
             stage1.telemetry.total_issuers,
             stage1.telemetry.survivor_count,
@@ -1106,8 +1111,8 @@ fn area4_partitioned_store_and_two_stage_funnel_end_to_end() -> Result<()> {
         stage1.rejections.iter().map(|r| r.ticker.clone()).collect();
 
     let filing_plan: Vec<Stage2FilingTarget> = serde_json::from_slice(&fs::read(&stage2_plan)?)?;
-    assert_eq!(filing_plan.len(), 30);
-    assert!(
+    check_eq!(filing_plan.len(), 30);
+    check!(
         filing_plan
             .iter()
             .all(|t| survivor_issuers.contains(&t.issuer_id))
@@ -1135,18 +1140,18 @@ fn area4_partitioned_store_and_two_stage_funnel_end_to_end() -> Result<()> {
         )?,
         "f4-stage2",
     )?;
-    assert!(stage2_stdout.contains("30 survivor security(ies)"));
+    check!(stage2_stdout.contains("30 survivor security(ies)"));
 
     let (f4_path, review_path, report_path) = (
         stage2_dir.join("f4.json"),
         stage2_dir.join("review-items.json"),
         stage2_dir.join("report.md"),
     );
-    assert!(f4_path.is_file() && review_path.is_file() && report_path.is_file());
+    check!(f4_path.is_file() && review_path.is_file() && report_path.is_file());
 
     let f4_run: F4Run = serde_json::from_slice(&fs::read(&f4_path)?)?;
-    assert_eq!(f4_run.securities.len(), 30);
-    assert!(
+    check_eq!(f4_run.securities.len(), 30);
+    check!(
         f4_run
             .securities
             .iter()
@@ -1167,20 +1172,20 @@ fn area4_partitioned_store_and_two_stage_funnel_end_to_end() -> Result<()> {
             .iter()
             .find(|s| s.ticker == survivor.ticker)
             .ok_or_else(|| Error::Invalid(format!("missing oracle row for {}", survivor.ticker)))?;
-        assert_eq!(survivor.status, expected.status);
-        assert_eq!(survivor.ranking, expected.ranking);
-        assert_eq!(survivor.metrics, expected.metrics);
-        assert_eq!(survivor.valuation, expected.valuation);
-        assert_eq!(survivor.gates, expected.gates);
+        check_eq!(survivor.status, expected.status);
+        check_eq!(survivor.ranking, expected.ranking);
+        check_eq!(survivor.metrics, expected.metrics);
+        check_eq!(survivor.valuation, expected.valuation);
+        check_eq!(survivor.gates, expected.gates);
     }
     let review_items: Vec<ReviewItem> = serde_json::from_slice(&fs::read(&review_path)?)?;
-    assert!(!review_items.is_empty());
-    assert!(
+    check!(!review_items.is_empty());
+    check!(
         review_items
             .iter()
             .all(|i| survivor_tickers.contains(&i.ticker))
     );
-    assert!(!fs::read_to_string(&report_path)?.trim().is_empty());
+    check!(!fs::read_to_string(&report_path)?.trim().is_empty());
     Ok(())
 }
 
@@ -1410,8 +1415,8 @@ fn area5_filter4_determinism_wired_into_evaluate_weekly() -> Result<()> {
         .find(|s| s.ticker == "UTIL")
         .ok_or_else(|| Error::Invalid("UTIL result missing".into()))?;
 
-    assert_eq!(util.market_cap_tier, Some(MarketCapTier::Micro));
-    assert_eq!(util.exchange.as_deref(), Some("NYSE"));
+    check_eq!(util.market_cap_tier, Some(MarketCapTier::Micro));
+    check_eq!(util.exchange.as_deref(), Some("NYSE"));
     let est_capex = util
         .valuation
         .estimated_maintenance_capex
@@ -1420,30 +1425,30 @@ fn area5_filter4_determinism_wired_into_evaluate_weekly() -> Result<()> {
         .checked_sub(Decimal::from(8_200_000_i64))
         .ok_or_else(|| Error::Limit("maintenance capex diff overflow".into()))?
         .abs();
-    assert!(
+    check!(
         capex_diff <= Decimal::new(1, 15),
         "estimated_maintenance_capex={est_capex} expected=8200000"
     );
-    assert!(
+    check!(
         run.review_items
             .iter()
             .any(|item| item.ticker == "UTIL" && item.code == "maintenance_capex_divergence"),
         "expected maintenance_capex_divergence review item; got {:?}",
         run.review_items
     );
-    assert_eq!(util.valuation.stress_test_25pct, Some(true));
-    assert!(util.anchors.pb_ranking_enabled);
-    assert_eq!(
+    check_eq!(util.valuation.stress_test_25pct, Some(true));
+    check!(util.anchors.pb_ranking_enabled);
+    check_eq!(
         util.anchors.pe_times_pb_exemption.as_deref(),
         Some("heavy buybacks (>50% of FCF) distort book equity")
     );
-    assert!(util.mispricing_tags.contains(&MispricingCause::Complexity));
-    assert!(util.mispricing_tags.contains(&MispricingCause::Neglect));
-    assert!(
+    check!(util.mispricing_tags.contains(&MispricingCause::Complexity));
+    check!(util.mispricing_tags.contains(&MispricingCause::Neglect));
+    check!(
         util.mispricing_tags
             .contains(&MispricingCause::TemporaryEarningsDepression)
     );
-    assert_eq!(util.status, F4Status::ReviewRequired);
+    check_eq!(util.status, F4Status::ReviewRequired);
     Ok(())
 }
 
@@ -1543,11 +1548,11 @@ fn area4_partitioned_store_rejects_tampered_sqlite_leaf_and_cas_object() -> Resu
         "UPDATE snapshot_issuer_partitions SET issuer_hash = ?1 WHERE snapshot_id = ?2 AND issuer_id = ?3",
         rusqlite::params![&forged_hash, &snapshot_id, &issuer_id],
     )?;
-    assert!(matches!(
+    check!(matches!(
         pstore.load_issuer_bundle(&snapshot_id, &issuer_id),
         Err(Error::Integrity(_))
     ));
-    assert!(matches!(
+    check!(matches!(
         pstore.materialize_subset(&snapshot_id, &subset),
         Err(Error::Integrity(_))
     ));
@@ -1557,7 +1562,7 @@ fn area4_partitioned_store_rejects_tampered_sqlite_leaf_and_cas_object() -> Resu
         "UPDATE snapshot_issuer_partitions SET issuer_hash = ?1 WHERE snapshot_id = ?2 AND issuer_id = ?3",
         rusqlite::params![&original_issuer_hash, &snapshot_id, &issuer_id],
     )?;
-    assert!(pstore.load_issuer_bundle(&snapshot_id, &issuer_id).is_ok());
+    check!(pstore.load_issuer_bundle(&snapshot_id, &issuer_id).is_ok());
 
     // 2. Tamper with CAS issuer object bytes: both load_issuer_bundle and materialize_subset must reject.
     let cas_path = part_root.join("issuers").join(&original_issuer_hash);
@@ -1567,11 +1572,11 @@ fn area4_partitioned_store_rejects_tampered_sqlite_leaf_and_cas_object() -> Resu
         fs::set_permissions(&cas_path, fs::Permissions::from_mode(0o600))?;
     }
     fs::write(&cas_path, br#"{"tampered":true}"#)?;
-    assert!(matches!(
+    check!(matches!(
         pstore.load_issuer_bundle(&snapshot_id, &issuer_id),
         Err(Error::Integrity(_))
     ));
-    assert!(matches!(
+    check!(matches!(
         pstore.materialize_subset(&snapshot_id, &subset),
         Err(Error::Integrity(_))
     ));

@@ -1507,16 +1507,16 @@ mod tests {
             body,
         )?;
         let entries = parse_sec_ticker_exchange_map(&payload)?;
-        assert_eq!(entries.len(), 3);
+        check_eq!(entries.len(), 3);
         let apple = entries
             .first()
             .ok_or_else(|| Error::Invalid("missing first entry".into()))?;
-        assert_eq!(apple.cik, "0000320193");
-        assert_eq!(apple.ticker, "AAPL");
-        assert_eq!(apple.name, "Apple Inc.");
-        assert_eq!(apple.exchange.as_deref(), Some("Nasdaq"));
-        assert_eq!(entries.get(1).map(|e| e.cik.as_str()), Some("0001067983"));
-        assert_eq!(entries.get(2).and_then(|e| e.exchange.as_deref()), None);
+        check_eq!(apple.cik, "0000320193");
+        check_eq!(apple.ticker, "AAPL");
+        check_eq!(apple.name, "Apple Inc.");
+        check_eq!(apple.exchange.as_deref(), Some("Nasdaq"));
+        check_eq!(entries.get(1).map(|e| e.cik.as_str()), Some("0001067983"));
+        check_eq!(entries.get(2).and_then(|e| e.exchange.as_deref()), None);
         Ok(())
     }
 
@@ -1535,24 +1535,24 @@ mod tests {
             "nasdaq_trader/dynamic/SymDir/nasdaqlisted.txt",
             nasdaq_body.as_bytes(),
         )?)?;
-        assert_eq!(nasdaq_rows.len(), 4);
-        assert_eq!(
+        check_eq!(nasdaq_rows.len(), 4);
+        check_eq!(
             nasdaq_rows.first().map(|r| r.exchange.as_str()),
             Some("NASDAQ")
         );
-        assert_eq!(
+        check_eq!(
             nasdaq_rows.first().map(|r| r.issue_class),
             Some(ListingIssueClass::OperatingCommon)
         );
-        assert_eq!(
+        check_eq!(
             nasdaq_rows.get(1).map(|r| r.issue_class),
             Some(ListingIssueClass::Etf)
         );
-        assert_eq!(
+        check_eq!(
             nasdaq_rows.get(2).map(|r| r.issue_class),
             Some(ListingIssueClass::NextShares)
         );
-        assert_eq!(
+        check_eq!(
             nasdaq_rows.get(3).map(|r| r.issue_class),
             Some(ListingIssueClass::TestIssue)
         );
@@ -1572,11 +1572,11 @@ mod tests {
             other_body.as_bytes(),
         )?)?;
         let exchanges: Vec<&str> = other_rows.iter().map(|r| r.exchange.as_str()).collect();
-        assert_eq!(
+        check_eq!(
             exchanges,
             vec!["NYSE", "NYSE Arca", "NYSE American", "Cboe BZX", "IEX"]
         );
-        assert_eq!(
+        check_eq!(
             other_rows.get(1).map(|r| r.issue_class),
             Some(ListingIssueClass::Etf)
         );
@@ -1674,8 +1674,8 @@ mod tests {
             .iter()
             .map(|l| l.ticker.as_str())
             .collect();
-        assert_eq!(kept_tickers, vec!["AAPL", "BFAM", "RXT", "UNH"]);
-        assert_eq!(domestic_only.excluded.len(), 21);
+        check_eq!(kept_tickers, vec!["AAPL", "BFAM", "RXT", "UNH"]);
+        check_eq!(domestic_only.excluded.len(), 21);
 
         let with_foreign = filter_us_operating_equities(
             &listings,
@@ -1691,7 +1691,7 @@ mod tests {
             .iter()
             .map(|l| l.ticker.as_str())
             .collect();
-        assert_eq!(
+        check_eq!(
             foreign_tickers,
             vec!["AAPL", "BABA", "BFAM", "RXT", "SHOP", "UNH"]
         );
@@ -1734,17 +1734,15 @@ mod tests {
             &UsUniverseFilterConfig::default(),
         )?;
         let kept: Vec<&str> = result.listings.iter().map(|l| l.ticker.as_str()).collect();
-        assert_eq!(kept, vec!["TECH"]);
-        assert_eq!(result.excluded.len(), 3);
-        assert!(
+        check_eq!(kept, vec!["TECH"]);
+        check_eq!(result.excluded.len(), 3);
+        check!(
             result
                 .excluded
                 .iter()
                 .all(|e| e.reason.starts_with("excluded_real_estate"))
         );
-        assert!(
-            !is_real_estate_sic(6499) && !is_real_estate_sic(6600) && !is_real_estate_sic(6799)
-        );
+        check!(!is_real_estate_sic(6499) && !is_real_estate_sic(6600) && !is_real_estate_sic(6799));
         Ok(())
     }
 
@@ -1799,118 +1797,118 @@ mod tests {
         ];
 
         let groups = group_by_cik(&listings)?;
-        assert_eq!(groups.len(), 3);
+        check_eq!(groups.len(), 3);
 
         let brk = groups
             .iter()
             .find(|g| g.cik() == Some("0001067983"))
             .ok_or_else(|| Error::Invalid("missing BRK group".into()))?;
-        assert_eq!(brk.issuer_id(), "cik:0001067983");
-        assert_eq!(brk.issuer_key, EquityIssuerKey::Cik("0001067983".into()));
-        assert_eq!(brk.primary_ticker, "BRK.A");
-        assert_eq!(brk.share_class_count(), 2);
+        check_eq!(brk.issuer_id(), "cik:0001067983");
+        check_eq!(brk.issuer_key, EquityIssuerKey::Cik("0001067983".into()));
+        check_eq!(brk.primary_ticker, "BRK.A");
+        check_eq!(brk.share_class_count(), 2);
 
         let goog = groups
             .iter()
             .find(|g| g.cik() == Some("0001652044"))
             .ok_or_else(|| Error::Invalid("missing GOOG group".into()))?;
-        assert_eq!(goog.primary_ticker, "GOOG");
-        assert_eq!(goog.share_class_count(), 2);
+        check_eq!(goog.primary_ticker, "GOOG");
+        check_eq!(goog.share_class_count(), 2);
 
         let provisional = groups
             .iter()
             .find(|g| g.cik().is_none())
             .ok_or_else(|| Error::Invalid("missing provisional group".into()))?;
-        assert_eq!(provisional.issuer_id(), "provisional:NOCIK");
-        assert_eq!(
+        check_eq!(provisional.issuer_id(), "provisional:NOCIK");
+        check_eq!(
             provisional.issuer_key,
             EquityIssuerKey::Provisional("NOCIK".into())
         );
-        assert_eq!(provisional.primary_ticker, "NOCIK");
-        assert_eq!(provisional.share_class_count(), 1);
+        check_eq!(provisional.primary_ticker, "NOCIK");
+        check_eq!(provisional.share_class_count(), 1);
 
         let summed = sum_class_market_caps(&[
             Decimal::from(120_000_000_000_i64),
             Decimal::from(90_000_000_000_i64),
         ]);
-        assert_eq!(
+        check_eq!(
             summed,
             Some((Decimal::from(210_000_000_000_i64), MarketCapTier::Mega))
         );
-        assert_eq!(sum_class_market_caps(&[]), None);
-        assert_eq!(sum_class_market_caps(&[Decimal::ZERO]), None);
-        assert_eq!(sum_class_market_caps(&[Decimal::MAX, Decimal::ONE]), None);
+        check_eq!(sum_class_market_caps(&[]), None);
+        check_eq!(sum_class_market_caps(&[Decimal::ZERO]), None);
+        check_eq!(sum_class_market_caps(&[Decimal::MAX, Decimal::ONE]), None);
         Ok(())
     }
 
     #[test]
     fn assigns_market_cap_tiers_and_enforces_investable_floor() -> Result<()> {
-        assert_eq!(
+        check_eq!(
             assign_market_cap_tier(Decimal::from(250_000_000_000_i64)),
             MarketCapTier::Mega
         );
-        assert_eq!(
+        check_eq!(
             assign_market_cap_tier(Decimal::from(15_000_000_000_i64)),
             MarketCapTier::Large
         );
-        assert_eq!(
+        check_eq!(
             assign_market_cap_tier(Decimal::from(5_000_000_000_i64)),
             MarketCapTier::Mid
         );
-        assert_eq!(
+        check_eq!(
             assign_market_cap_tier(Decimal::from(500_000_000_i64)),
             MarketCapTier::Small
         );
-        assert_eq!(
+        check_eq!(
             assign_market_cap_tier(Decimal::from(75_000_000_i64)),
             MarketCapTier::Micro
         );
-        assert_eq!(
+        check_eq!(
             assign_market_cap_tier(Decimal::from(25_000_000_i64)),
             MarketCapTier::Nano
         );
 
         let floor = Some(Decimal::from(50_000_000_i64));
-        assert!(!is_investable_for_ranking(
+        check!(!is_investable_for_ranking(
             Some(Decimal::from(49_999_999_i64)),
             floor
         ));
-        assert!(is_investable_for_ranking(
+        check!(is_investable_for_ranking(
             Some(Decimal::from(50_000_000_i64)),
             floor
         ));
-        assert!(!is_investable_for_ranking(None, floor));
-        assert!(is_investable_for_ranking(
+        check!(!is_investable_for_ranking(None, floor));
+        check!(is_investable_for_ranking(
             Some(Decimal::from(10_000_000_i64)),
             None
         ));
-        assert!(!is_investable_for_ranking(Some(Decimal::ZERO), None));
+        check!(!is_investable_for_ranking(Some(Decimal::ZERO), None));
         Ok(())
     }
 
     #[test]
     fn request_builders_and_error_paths_are_deterministic() -> Result<()> {
         let nasdaq = nasdaq_listed_request();
-        assert_eq!(nasdaq.dataset, Dataset::NasdaqListed);
-        assert!(nasdaq.service == Service::NasdaqTrader);
-        assert_eq!(nasdaq.endpoint, "dynamic/SymDir/nasdaqlisted.txt");
+        check_eq!(nasdaq.dataset, Dataset::NasdaqListed);
+        check!(nasdaq.service == Service::NasdaqTrader);
+        check_eq!(nasdaq.endpoint, "dynamic/SymDir/nasdaqlisted.txt");
 
         let other = other_listed_request();
-        assert_eq!(other.dataset, Dataset::OtherListed);
-        assert!(other.service == Service::NasdaqTrader);
-        assert_eq!(other.endpoint, "dynamic/SymDir/otherlisted.txt");
+        check_eq!(other.dataset, Dataset::OtherListed);
+        check!(other.service == Service::NasdaqTrader);
+        check_eq!(other.endpoint, "dynamic/SymDir/otherlisted.txt");
 
         let sec = sec_ticker_exchange_request();
-        assert_eq!(sec.dataset, Dataset::SecTickerExchangeMap);
-        assert!(sec.service == Service::Sec);
-        assert_eq!(sec.endpoint, "files/company_tickers_exchange.json");
+        check_eq!(sec.dataset, Dataset::SecTickerExchangeMap);
+        check!(sec.service == Service::Sec);
+        check_eq!(sec.endpoint, "files/company_tickers_exchange.json");
 
         let missing_fields = raw_payload(
             Dataset::SecTickerExchangeMap,
             "sec/files/company_tickers_exchange.json",
             br#"{"fields":["cik","name"],"data":[]}"#,
         )?;
-        assert!(matches!(
+        check!(matches!(
             parse_sec_ticker_exchange_map(&missing_fields),
             Err(Error::Source(_))
         ));
@@ -1920,7 +1918,7 @@ mod tests {
             "nasdaq_trader/dynamic/SymDir/nasdaqlisted.txt",
             b"Wrong|Header\n",
         )?;
-        assert!(matches!(
+        check!(matches!(
             parse_nasdaq_listed(&bad_header),
             Err(Error::Source(_))
         ));
@@ -1934,23 +1932,23 @@ mod tests {
             )
             .as_bytes(),
         )?;
-        assert!(matches!(
+        check!(matches!(
             parse_nasdaq_listed(&extra_col),
             Err(Error::Source(_))
         ));
 
         let config = UsUniverseFilterConfig::default();
-        assert_eq!(config.foreign_issuers, ForeignIssuerPolicy::Exclude);
-        assert_eq!(config.sec_cik, SecCikRequirement::Optional);
+        check_eq!(config.foreign_issuers, ForeignIssuerPolicy::Exclude);
+        check_eq!(config.sec_cik, SecCikRequirement::Optional);
 
         let policy: crate::policy::Policy = toml::from_str(include_str!("../../policy.toml"))?;
         let mut provider = Provider::live_free(&policy);
         let mut collector = Collector::new(1, None);
-        assert!(matches!(
+        check!(matches!(
             collect_full_us("2026-13-45", &config, &mut provider, &mut collector),
             Err(Error::Invalid(_))
         ));
-        assert!(collector.attempts.is_empty());
+        check!(collector.attempts.is_empty());
         Ok(())
     }
 
@@ -1971,7 +1969,7 @@ mod tests {
                 filer_type: SecFilerType::Unknown,
             });
         }
-        assert_eq!(group_by_cik(&listings)?.len(), MAX_ISSUERS);
+        check_eq!(group_by_cik(&listings)?.len(), MAX_ISSUERS);
         listings.push(UsEquityListing {
             ticker: "TOVER".into(),
             canonical_ticker: "TOVER".into(),
@@ -1981,7 +1979,7 @@ mod tests {
             sic_code: None,
             filer_type: SecFilerType::Unknown,
         });
-        assert!(matches!(group_by_cik(&listings), Err(Error::Limit(_))));
+        check!(matches!(group_by_cik(&listings), Err(Error::Limit(_))));
         Ok(())
     }
 }
@@ -1997,8 +1995,8 @@ mod proptests {
     proptest! {
         #[test]
         fn investable_floor_handles_integers_fractions_and_none(
-            cap_cents in proptest::option::of(-10_000_000_00_i64..=50_000_000_000_i64),
-            floor_cents in proptest::option::of(-10_000_000_00_i64..=20_000_000_000_i64),
+            cap_cents in proptest::option::of(-1_000_000_000_i64..=50_000_000_000_i64),
+            floor_cents in proptest::option::of(-1_000_000_000_i64..=20_000_000_000_i64),
         ) {
             let cap = cap_cents.map(|c| Decimal::new(c, 2));
             let floor = floor_cents.map(|f| Decimal::new(f, 2));

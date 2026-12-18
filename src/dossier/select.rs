@@ -173,10 +173,10 @@ mod tests {
         ]);
         let chosen = select_filings(&data, "0000001234", "2026-12-10")?;
         let docs: Vec<&str> = chosen.iter().map(|f| f.primary_document.as_str()).collect();
-        assert_eq!(docs, vec!["k26.htm", "q1.htm"]);
+        check_eq!(docs, vec!["k26.htm", "q1.htm"]);
         let older = select_filings(&data, "0000001234", "2026-03-01")?;
         let docs: Vec<&str> = older.iter().map(|f| f.primary_document.as_str()).collect();
-        assert_eq!(
+        check_eq!(
             docs,
             vec!["k26.htm"],
             "the later 10-Q is after as_of; the 2025 one predates the 10-K"
@@ -192,11 +192,11 @@ mod tests {
         ]);
         let chosen = select_filings(&data, "0000001234", "2026-12-10")?;
         let urls: Vec<&str> = chosen.iter().map(|f| f.url.as_str()).collect();
-        assert_eq!(
+        check_eq!(
             urls,
             vec!["https://www.sec.gov/Archives/edgar/data/1234/000000123426000003/good.htm"]
         );
-        assert!(select_filings(&data, "0000009999", "2026-12-10").is_err());
+        check!(select_filings(&data, "0000009999", "2026-12-10").is_err());
         Ok(())
     }
 }

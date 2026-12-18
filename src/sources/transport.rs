@@ -1476,8 +1476,8 @@ mod tests {
                 detail,
                 ..
             } => {
-                assert_eq!(code, "entitlement_or_auth");
-                assert_eq!(detail, "HTTP 401; provider response body discarded");
+                check_eq!(code, "entitlement_or_auth");
+                check_eq!(detail, "HTTP 401; provider response body discarded");
             }
             _ => return Err("live error response was not suppressed".into()),
         }
@@ -1502,8 +1502,8 @@ mod tests {
                 retry,
                 ..
             } => {
-                assert_eq!(code, "rate_limited");
-                assert_eq!(retry, Retry::Stop);
+                check_eq!(code, "rate_limited");
+                check_eq!(retry, Retry::Stop);
             }
             _ => return Err("429 response was not suppressed and stopped".into()),
         }
@@ -1515,21 +1515,21 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let now =
             time::OffsetDateTime::parse(TIME, &time::format_description::well_known::Rfc3339)?;
-        assert_eq!(
+        check_eq!(
             persisted_hold(Some("1800"), now),
             Some(Duration::from_secs(1800))
         );
-        assert_eq!(
+        check_eq!(
             persisted_hold(Some("86400"), now),
             Some(Duration::from_secs(86_400))
         );
-        assert_eq!(persisted_hold(Some("86401"), now), None);
-        assert_eq!(persisted_hold(Some("99999999999999999999999"), now), None);
-        assert_eq!(
+        check_eq!(persisted_hold(Some("86401"), now), None);
+        check_eq!(persisted_hold(Some("99999999999999999999999"), now), None);
+        check_eq!(
             persisted_hold(Some("45"), now),
             Some(Duration::from_secs(45))
         );
-        assert_eq!(persisted_hold(None, now), Some(DEFAULT_429_COOLDOWN));
+        check_eq!(persisted_hold(None, now), Some(DEFAULT_429_COOLDOWN));
         Ok(())
     }
 
@@ -1538,26 +1538,26 @@ mod tests {
     {
         let now =
             time::OffsetDateTime::parse(TIME, &time::format_description::well_known::Rfc3339)?;
-        assert_eq!(
+        check_eq!(
             cooldown_from_retry_after(Some("45"), now),
             Some(Duration::from_secs(45))
         );
-        assert_eq!(
+        check_eq!(
             cooldown_from_retry_after(None, now),
             Some(DEFAULT_429_COOLDOWN)
         );
-        assert_eq!(
+        check_eq!(
             cooldown_from_retry_after(Some(" "), now),
             Some(DEFAULT_429_COOLDOWN)
         );
-        assert_eq!(cooldown_from_retry_after(Some("86400"), now), None);
+        check_eq!(cooldown_from_retry_after(Some("86400"), now), None);
         let retry_at = (now + Duration::from_secs(90))
             .format(&time::format_description::well_known::Rfc2822)?;
-        assert_eq!(
+        check_eq!(
             cooldown_from_retry_after(Some(&retry_at), now),
             Some(Duration::from_secs(90))
         );
-        assert_eq!(
+        check_eq!(
             cooldown_from_retry_after(Some("Thu, 3 Dec 2026 00:01:30 GMT"), now),
             Some(Duration::from_secs(90))
         );
@@ -1567,16 +1567,16 @@ mod tests {
     #[test]
     fn api_body_rate_limit_is_detected_and_persisted() -> Result<(), Box<dyn std::error::Error>> {
         let body = br#"{"code":429,"message":"API credits exhausted","status":"error"}"#;
-        assert!(provider_body_is_rate_limited(Service::TwelveData, body));
-        assert!(provider_body_is_rate_limited(
+        check!(provider_body_is_rate_limited(Service::TwelveData, body));
+        check!(provider_body_is_rate_limited(
             Service::Eodhd,
             br#"{"status":"error","message":"Too many requests"}"#
         ));
-        assert!(!provider_body_is_rate_limited(
+        check!(!provider_body_is_rate_limited(
             Service::TwelveData,
             br#"{"code":403,"message":"Demo endpoint unavailable","status":"error"}"#
         ));
-        assert!(!provider_body_is_rate_limited(
+        check!(!provider_body_is_rate_limited(
             Service::TwelveData,
             br#"{"status":"ok","message":"429 historical observations"}"#
         ));
@@ -1611,11 +1611,11 @@ mod tests {
             MarketProvider::TwelveData,
             Some(Duration::from_secs(60)),
         )?;
-        assert!(control.deadline.is_some());
-        assert!(!control.reserve_request(MarketProvider::TwelveData, TIME)?);
+        check!(control.deadline.is_some());
+        check!(!control.reserve_request(MarketProvider::TwelveData, TIME)?);
         persist_market_cooldown(&mut control, MarketProvider::Eodhd, None)?;
-        assert_eq!(control.deadline, None);
-        assert!(!control.reserve_request(MarketProvider::Eodhd, TIME)?);
+        check_eq!(control.deadline, None);
+        check!(!control.reserve_request(MarketProvider::Eodhd, TIME)?);
         Ok(())
     }
 
@@ -1635,8 +1635,8 @@ mod tests {
                 code,
                 ..
             } => {
-                assert_eq!(code, "entitlement_or_auth");
-                assert_eq!(body.bytes, b"synthetic denial");
+                check_eq!(code, "entitlement_or_auth");
+                check_eq!(body.bytes, b"synthetic denial");
             }
             _ => return Err("fixture error body was not retained".into()),
         }
@@ -1656,7 +1656,7 @@ mod tests {
         match delivery {
             Delivery::Failed {
                 body: None, code, ..
-            } => assert_eq!(code, "credential_echo_suppressed"),
+            } => check_eq!(code, "credential_echo_suppressed"),
             _ => return Err("credential echo was not suppressed".into()),
         }
         Ok(())
@@ -1682,7 +1682,7 @@ mod tests {
             match delivery {
                 Delivery::Failed {
                     body: None, code, ..
-                } => assert_eq!(code, "credential_echo_suppressed"),
+                } => check_eq!(code, "credential_echo_suppressed"),
                 _ => return Err("Alpaca credential echo was not suppressed".into()),
             }
         }
@@ -1811,7 +1811,7 @@ mod tests {
             None,
         )?;
         match delivery {
-            Delivery::NotConfigured { detail } => assert!(detail.contains("not selected")),
+            Delivery::NotConfigured { detail } => check!(detail.contains("not selected")),
             _ => return Err("unselected provider was not skipped".into()),
         }
         Ok(())
@@ -1841,9 +1841,9 @@ mod tests {
             },
             Some(&mut control),
         )?;
-        assert!(matches!(delivery, Delivery::Throttled { .. }));
-        assert_eq!(control.reservations, 1);
-        assert_eq!(control.cooldowns, 0);
+        check!(matches!(delivery, Delivery::Throttled { .. }));
+        check_eq!(control.reservations, 1);
+        check_eq!(control.cooldowns, 0);
         Ok(())
     }
 
@@ -1920,8 +1920,8 @@ mod tests {
             )?;
             match response {
                 Delivery::NotConfigured { detail } => {
-                    assert!(detail.contains("APCA_API_KEY_ID"));
-                    assert!(detail.contains("APCA_API_SECRET_KEY"));
+                    check!(detail.contains("APCA_API_KEY_ID"));
+                    check!(detail.contains("APCA_API_SECRET_KEY"));
                 }
                 _ => return Err("missing Alpaca credentials did not bypass HTTP".into()),
             }
@@ -1934,7 +1934,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let provider = offline_live_provider();
         let mut worker = provider.clone();
-        assert_eq!(
+        check_eq!(
             provider.register_cooldown(Service::Alpaca, Some("90"))?.0,
             Some(Duration::from_secs(90))
         );
@@ -1952,7 +1952,7 @@ mod tests {
                 },
                 None,
             )?;
-            assert!(matches!(response, Delivery::Throttled { .. }));
+            check!(matches!(response, Delivery::Throttled { .. }));
         }
         Ok(())
     }
@@ -1962,7 +1962,7 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let provider = offline_live_provider();
         let worker = provider.clone();
-        assert_eq!(
+        check_eq!(
             provider.register_cooldown(Service::Fmp, Some("300"))?.0,
             Some(Duration::from_secs(300))
         );
@@ -1975,15 +1975,15 @@ mod tests {
             .fmp_pacing
             .cooldown_until()?
             .ok_or("missing FMP timed cooldown after short")?;
-        assert!(after_short >= first_deadline);
+        check!(after_short >= first_deadline);
         // Oversized Retry-After produces indefinite hold (None), which must not be downgraded.
-        assert_eq!(
+        check_eq!(
             provider.register_cooldown(Service::Fmp, Some("86400"))?.0,
             None
         );
-        assert!(worker.fmp_pacing.has_indefinite_cooldown()?);
+        check!(worker.fmp_pacing.has_indefinite_cooldown()?);
         provider.register_cooldown(Service::Fmp, Some("5"))?;
-        assert!(worker.fmp_pacing.has_indefinite_cooldown()?);
+        check!(worker.fmp_pacing.has_indefinite_cooldown()?);
         Ok(())
     }
 
@@ -2027,7 +2027,7 @@ mod tests {
             },
             Some(&mut control),
         )?;
-        assert!(matches!(response, Delivery::Throttled { .. }));
+        check!(matches!(response, Delivery::Throttled { .. }));
         Ok(())
     }
 }

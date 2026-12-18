@@ -3922,11 +3922,11 @@ mod staging_bound_tests {
             unique_bytes: MAX_STAGED_SNAPSHOT_BYTES - 1,
             attribution_count: 0,
         };
-        assert!(matches!(
+        check!(matches!(
             stage.put_payload(&payload),
             Err(crate::error::Error::Limit(_))
         ));
-        assert!(stage.payloads.is_empty());
+        check!(stage.payloads.is_empty());
         Ok(())
     }
 
@@ -3960,16 +3960,16 @@ mod staging_bound_tests {
             attribution_count: 0,
         };
         let receipt = stage.put_payload(&raw)?;
-        assert_eq!(receipt, raw.reference);
+        check_eq!(receipt, raw.reference);
         let archived = std::fs::metadata(&original)?;
         let staged = std::fs::metadata(objects.join(hash.as_str()))?;
-        assert_eq!(
+        check_eq!(
             (archived.dev(), archived.ino()),
             (staged.dev(), staged.ino())
         );
-        assert_eq!(stage.read_payload(hash.as_str())?, raw.bytes);
+        check_eq!(stage.read_payload(hash.as_str())?, raw.bytes);
         drop(stage);
-        assert_eq!(std::fs::read(original)?, raw.bytes);
+        check_eq!(std::fs::read(original)?, raw.bytes);
         Ok(())
     }
 }

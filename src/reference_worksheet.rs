@@ -425,34 +425,39 @@ mod tests {
     }
 
     #[test]
-    fn representable_decimal_scale_is_preserved() {
+    fn representable_decimal_scale_is_preserved()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let csv = complete_csv(None).replace("123.45,USD", "123.4500,USD");
-        let (set, _) = parse_worksheet(Cursor::new(csv)).expect("synthetic worksheet");
-        assert!(
+        let (set, _) = parse_worksheet(Cursor::new(csv))?;
+        check!(
             set.entries
                 .first()
                 .and_then(|entry| entry.checks.first())
                 .is_some_and(|check| check.expected.to_string() == "123.4500")
         );
+
+        Ok(())
     }
 
     #[test]
-    fn converts_to_reference_schema_and_uses_comparison_hash() {
-        let (set, snapshot_id) =
-            parse_worksheet(Cursor::new(complete_csv(None))).expect("synthetic worksheet");
-        assert_eq!(set.version, 1);
-        assert_eq!(set.entries.len(), 10);
-        assert_eq!(snapshot_id, "a".repeat(64));
+    fn converts_to_reference_schema_and_uses_comparison_hash()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let (set, snapshot_id) = parse_worksheet(Cursor::new(complete_csv(None)))?;
+        check_eq!(set.version, 1);
+        check_eq!(set.entries.len(), 10);
+        check_eq!(snapshot_id, "a".repeat(64));
         for entry in set.entries {
-            assert_eq!(entry.source_payload_hash, "c".repeat(64));
-            assert_eq!(entry.checks.len(), 6);
-            assert!(
+            check_eq!(entry.source_payload_hash, "c".repeat(64));
+            check_eq!(entry.checks.len(), 6);
+            check!(
                 entry
                     .checks
                     .iter()
                     .all(|check| check.expected.to_string() == "123.45")
             );
         }
+
+        Ok(())
     }
 
     #[test]
@@ -465,32 +470,29 @@ mod tests {
     }
 
     #[test]
-    fn conversion_never_overwrites_and_validates_before_creating_output() {
-        let directory = tempdir().expect("temporary directory");
+    fn conversion_never_overwrites_and_validates_before_creating_output()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let directory = tempdir()?;
         let source = directory.path().join("worksheet.csv");
         let destination = directory.path().join("references.json");
-        fs::write(&source, format!("{HEADERS}\n")).expect("write blank worksheet");
-        assert!(convert_file(&source, &destination).is_err());
-        assert!(!destination.exists());
+        fs::write(&source, format!("{HEADERS}\n"))?;
+        check!(convert_file(&source, &destination).is_err());
+        check!(!destination.exists());
 
-        fs::write(&source, complete_csv(None)).expect("write completed synthetic worksheet");
-        fs::write(&destination, b"keep existing bytes\n").expect("seed destination");
+        fs::write(&source, complete_csv(None))?;
+        fs::write(&destination, b"keep existing bytes\n")?;
         let result = convert_file(&source, &destination);
-        assert!(result.is_err());
-        assert_eq!(
-            fs::read(&destination).expect("read preserved destination"),
-            b"keep existing bytes\n"
-        );
+        check!(result.is_err());
+        check_eq!(fs::read(&destination)?, b"keep existing bytes\n");
 
         let new_destination = directory.path().join("new-references.json");
-        let snapshot_id = convert_file(&source, &new_destination).expect("convert worksheet");
-        assert_eq!(snapshot_id, "a".repeat(64));
-        let bytes = fs::read(&new_destination).expect("read converted set");
-        assert!(bytes.ends_with(b"\n"));
-        let set: crate::qualification::ReferenceSet =
-            serde_json::from_slice(&bytes).expect("parse set");
-        assert_eq!(set.entries.len(), 10);
-        let json: serde_json::Value = serde_json::from_slice(&bytes).expect("parse JSON shape");
+        let snapshot_id = convert_file(&source, &new_destination)?;
+        check_eq!(snapshot_id, "a".repeat(64));
+        let bytes = fs::read(&new_destination)?;
+        check!(bytes.ends_with(b"\n"));
+        let set: crate::qualification::ReferenceSet = serde_json::from_slice(&bytes)?;
+        check_eq!(set.entries.len(), 10);
+        let json: serde_json::Value = serde_json::from_slice(&bytes)?;
         let expected_amount = json
             .get("entries")
             .and_then(serde_json::Value::as_array)
@@ -500,16 +502,15 @@ mod tests {
             .and_then(|checks| checks.first())
             .and_then(|check| check.get("expected"))
             .and_then(serde_json::Value::as_str);
-        assert_eq!(expected_amount, Some("123.45"));
-        assert!(fs::metadata(&new_destination).expect("metadata").is_file());
+        check_eq!(expected_amount, Some("123.45"));
+        check!(fs::metadata(&new_destination)?.is_file());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = fs::metadata(&new_destination)
-                .expect("metadata")
-                .permissions()
-                .mode();
-            assert_eq!(mode & 0o077, 0);
+            let mode = fs::metadata(&new_destination)?.permissions().mode();
+            check_eq!(mode & 0o077, 0);
         }
+
+        Ok(())
     }
 }

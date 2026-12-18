@@ -733,7 +733,8 @@ mod payout_tests {
     }
 
     #[test]
-    fn filing_documents_rejects_tampered_payload_hash_with_integrity_error() {
+    fn filing_documents_rejects_tampered_payload_hash_with_integrity_error()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
         let filing = FilingEvidence {
             form: "10-K".into(),
             accession: "0000000001-26-000001".into(),
@@ -750,8 +751,7 @@ mod payout_tests {
             Some("cik:0000000001".into()),
             "2026-02-21T00:00:00Z",
             b"<html>original</html>".to_vec(),
-        )
-        .expect("build payload");
+        )?;
         raw.bytes = b"<html>tampered</html>".to_vec();
         let payloads = [raw];
         let err = filing_documents(
@@ -761,6 +761,8 @@ mod payout_tests {
             &payloads,
             "2026-03-01",
         );
-        assert!(matches!(err, Err(Error::Integrity(_))));
+        check!(matches!(err, Err(Error::Integrity(_))));
+
+        Ok(())
     }
 }
