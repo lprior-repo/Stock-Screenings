@@ -191,6 +191,16 @@ fn measurements<'a>(doc: &'a IxbrlDocument, owner: &Scope) -> Measurements<'a> {
     values
 }
 
+// A co-filer may have no separate DEI cover or a conflicting member.
+// Isolate only the explicit undimensioned host. The caller also requires
+// exact agreement with SEC quarterly balances before using this scope.
+fn retain_host(doc: &mut IxbrlDocument, cik: &str) {
+    doc.contexts
+        .retain(|_, c| c.entity_id == cik && scope(c).is_some_and(|s| s.member.is_none()));
+    doc.facts
+        .retain(|f| doc.contexts.contains_key(&f.context_ref));
+}
+
 pub(super) fn corroborate(
     row: &Row,
     filers: &BTreeSet<String>,
@@ -215,6 +225,29 @@ pub(super) fn corroborate(
     let date_ok = periods == BTreeSet::from([period]);
     let flag_ok = amendments == BTreeSet::from([expected]);
     let mapping = bindings(&xml, filers, period);
+    if mapping.is_none()
+        && (filers.len() > 1 || check_single)
+        && let Some(source) = inline
+    {
+        let mut left = source.clone();
+        let mut right = xml.clone();
+        retain_host(&mut left, &row.cik);
+        retain_host(&mut right, &row.cik);
+        let host_ids = BTreeSet::from([row.cik.clone()]);
+        if bindings(&left, &host_ids, period).is_some()
+            && bindings(&right, &host_ids, period).is_some()
+            && form_ok
+            && date_ok
+            && flag_ok
+        {
+            let mut narrowed = corroborate(row, &host_ids, Some(&left), right, store, true)?;
+            narrowed
+                .as_object_mut()
+                .ok_or("evidence is not an object")?
+                .insert("host_only".into(), json!(true));
+            return Ok(narrowed);
+        }
+    }
     let cover = |concept: &str| {
         xml.facts.iter().filter(|f| f.concept == concept).all(|f| {
             !f.nil

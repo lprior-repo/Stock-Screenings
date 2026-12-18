@@ -107,7 +107,7 @@ pub(super) fn source(db: &Connection, store: &Objects<'_>, acc: &str) -> Result<
     Ok((cik, filename(&detail, acc)?))
 }
 
-fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+pub(super) fn field<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     let mut values = text
         .lines()
         .filter_map(|s| s.trim().strip_prefix(key))
@@ -343,5 +343,95 @@ mod tests {
             return Err("missing supplement selection".into());
         }
         Ok(())
+    }
+}
+
+// Some SEC deliveries lose angle brackets. Use only the untouched primary
+// and the exact named XML instance in a matching complete submission. Never
+// insert punctuation into a broken statement, guess an amount or ignore text.
+pub(super) fn recover<'a>(
+    row: &Row,
+    raw: &[u8],
+    full: &'a [u8],
+    instance: &str,
+) -> Result<(&'a [u8], &'a [u8])> {
+    let text = std::str::from_utf8(full)?;
+    let (_, docs) = text
+        .split_once("</SEC-HEADER>")
+        .ok_or("missing SEC header")?;
+    let first = docs
+        .split_once("<DOCUMENT>")
+        .and_then(|(_, t)| t.split_once("</DOCUMENT>"))
+        .ok_or("missing document")?
+        .0;
+    let wrapped = first
+        .split_once("<TEXT>")
+        .and_then(|(_, t)| t.split_once("</TEXT>"))
+        .ok_or("missing primary text")?
+        .0
+        .trim();
+    submission(row, wrapped.as_bytes(), full)?;
+    let original = wrapped
+        .strip_prefix("<XBRL>")
+        .and_then(|s| s.strip_suffix("</XBRL>"))
+        .ok_or("missing inline wrapper")?
+        .trim();
+    if !delivery_matches(std::str::from_utf8(raw)?.trim(), original) {
+        return Err("primary changes exceed delivery damage".into());
+    }
+    let mut found = None;
+    for part in docs.split("<DOCUMENT>").skip(1) {
+        let (meta, body) = part.split_once("<TEXT>").ok_or("missing document text")?;
+        if field(meta, "<FILENAME>") != Some(instance) {
+            continue;
+        }
+        if found.is_some() || field(meta, "<TYPE>") != Some("XML") {
+            return Err("ambiguous instance".into());
+        }
+        found = Some(
+            body.split_once("</TEXT>")
+                .ok_or("missing instance")?
+                .0
+                .trim()
+                .strip_prefix("<XML>")
+                .and_then(|s| s.strip_suffix("</XML>"))
+                .ok_or("invalid XML wrapper")?
+                .trim(),
+        );
+    }
+    Ok((original.as_bytes(), found.ok_or("missing XML")?.as_bytes()))
+}
+fn delivery_matches(raw: &str, original: &str) -> bool {
+    let mut input = raw.to_owned();
+    if let Some((before, tail)) = raw.rsplit_once("<script type=\"text/javascript\"  src=\"/") {
+        let Some((_, after)) = tail.split_once("\"></script>") else {
+            return false;
+        };
+        input = format!("{before}{after}");
+        if !identical_primary(raw, &input) {
+            return false;
+        }
+    }
+    let mut delivered = input.bytes().peekable();
+    let mut dropped = 0usize;
+    for b in original.bytes() {
+        if delivered.peek() == Some(&b) {
+            delivered.next();
+        } else if b == b'>' {
+            dropped = dropped.saturating_add(1);
+        } else {
+            return false;
+        }
+    }
+    delivered.next().is_none() && dropped <= 512
+}
+#[cfg(test)]
+mod recovery_tests {
+    use super::delivery_matches;
+    #[test]
+    fn cannot_change_digits_or_reorder_text_during_recovery() {
+        assert!(delivery_matches("<html>45</html", "<html>45</html>"));
+        assert!(!delivery_matches("<html>54</html", "<html>45</html>"));
+        assert!(!delivery_matches("<html>45</html>", "<html>4</html>"));
     }
 }

@@ -308,3 +308,241 @@ fn recheck_verifies_registration_and_vetoes_issuer_notices() -> Result<()> {
         448,
     )
 }
+
+#[test]
+fn full_casework_preserves_every_prior_hold_and_proof() -> Result<()> {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let prior = ledger(&docs.join("annual-recheck.jsonl"))?;
+    let decisions = ledger(&docs.join("annual-decisions.jsonl"))?;
+    let mut cases = BTreeMap::new();
+    for l in BufReader::new(fs::File::open(docs.join("annual-casework.jsonl"))?).lines() {
+        let v: Value = serde_json::from_str(&l?)?;
+        let key = (
+            v.get("cik")
+                .and_then(Value::as_str)
+                .ok_or("missing cik")?
+                .to_owned(),
+            v.get("accession")
+                .and_then(Value::as_str)
+                .ok_or("missing accession")?
+                .to_owned(),
+        );
+        if cases.insert(key, v).is_some() {
+            return Err("duplicate casework".into());
+        }
+    }
+    if cases.len() != 419 || !prior.keys().eq(decisions.keys()) {
+        return Err("missing cases".into());
+    }
+    let mut blocked = BTreeSet::new();
+    let mut eligible = BTreeMap::<_, BTreeSet<_>>::new();
+    let mut unresolved = BTreeSet::new();
+    let mut balances = 0usize;
+    for (key, row) in &decisions {
+        let before = prior.get(key).ok_or("missing previous decision")?;
+        if before.raw_hash != row.raw_hash
+            || row.non_reliance_notices != before.non_reliance_notices
+        {
+            return Err("source evidence lost".into());
+        }
+        if matches!(before.status.as_str(), "review" | "joint_review") {
+            let v = cases.remove(key).ok_or("missing case evidence")?;
+            if v.get("action") != Some(&json!(row.action))
+                || v.get("status") != Some(&json!(row.status))
+                || v.get("raw_hash") != Some(&json!(row.raw_hash))
+                || v.get("before") != Some(&json!(before.action))
+            {
+                return Err("case outcome differs".into());
+            }
+            if let Some(n) = v.get("printed_balance") {
+                balances = balances.saturating_add(1);
+                if let Some(equal) = n.get("equal").and_then(Value::as_bool)
+                    && (equal != (n.get("assets") == n.get("financing"))
+                        || row.status == "resolved")
+                {
+                    return Err("invalid printed balance use".into());
+                }
+            }
+            if !row.non_reliance_notices.is_empty()
+                && (row.status == "resolved"
+                    || row.screen_holds.is_empty()
+                    || v.get("post_notice_reports").is_none())
+            {
+                return Err("non-reliance lost".into());
+            }
+            if before.action == "reconcile_amendment"
+                && (row.status == "resolved"
+                    || v.pointer("/amendment/archive_link") != Some(&json!(true))
+                    || v.get("gaap_comparison").is_none())
+            {
+                return Err("missing parent or ignored conflict".into());
+            }
+        } else if row.status != before.status {
+            return Err("prior classification changed".into());
+        }
+        if matches!(row.status.as_str(), "review" | "joint_review") {
+            unresolved.insert(key);
+        }
+        if row.status == "resolved"
+            && (!row.holds.is_empty()
+                || !row.remaining_issues.is_empty()
+                || !row.screen_holds.is_empty())
+        {
+            return Err("released open hold".into());
+        }
+        if row.status != "resolved" || row.action != "ready_for_screen" {
+            blocked.insert(row.cik.as_str());
+            if !row.equity_symbols.is_empty() {
+                return Err("invalid candidate".into());
+            }
+        }
+        for sym in &row.equity_symbols {
+            if row.form != "10-K" {
+                return Err("invalid watchlist source".into());
+            }
+            eligible
+                .entry(sym.as_str())
+                .or_default()
+                .insert(row.cik.as_str());
+        }
+    }
+    if !cases.is_empty() || unresolved.len() != 327 || balances != 39 {
+        return Err("changed hold or statement coverage".into());
+    }
+    for record in csv::Reader::from_path(docs.join("annual-holds.csv"))?.deserialize::<Open>() {
+        let r = record?;
+        let key = (r.cik, r.accession);
+        let row = decisions.get(&key).ok_or("missing case")?;
+        if !unresolved.remove(&key)
+            || row.action != r.action
+            || r.remaining_issues != row.remaining_issues.join(" | ")
+            || r.holds
+                != row
+                    .holds
+                    .iter()
+                    .chain(&row.screen_holds)
+                    .map(String::as_str)
+                    .collect::<Vec<_>>()
+                    .join(" | ")
+        {
+            return Err("inconsistent hold".into());
+        }
+    }
+    if !unresolved.is_empty() {
+        return Err("missing blocked filings".into());
+    }
+    verify_watchlist(
+        &docs.join("annual-candidates.csv"),
+        &eligible,
+        &blocked,
+        496,
+    )
+}
+
+#[test]
+fn reviewed_exports_match_the_paired_documents() -> Result<()> {
+    #[derive(Deserialize)]
+    struct Outcome {
+        cik: String,
+        accession: String,
+        action: String,
+        previous: String,
+        primary_url: String,
+        finding: String,
+        next_evidence: String,
+    }
+    #[derive(Deserialize)]
+    struct Scope {
+        cik: String,
+        accession: String,
+        topic: String,
+        line_sha256: String,
+        source_text: String,
+        primary_url: String,
+        original_url: String,
+        amounts_compared: usize,
+        gaap_differences: Option<usize>,
+        percentage_lines_changed: usize,
+    }
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("docs");
+    let mut cases = BTreeMap::new();
+    for l in BufReader::new(fs::File::open(docs.join("annual-casework.jsonl"))?).lines() {
+        let v: Value = serde_json::from_str(&l?)?;
+        let key = (
+            v.get("cik")
+                .and_then(Value::as_str)
+                .ok_or("no issuer")?
+                .to_owned(),
+            v.get("accession")
+                .and_then(Value::as_str)
+                .ok_or("no filing")?
+                .to_owned(),
+        );
+        if cases.insert(key, v).is_some() {
+            return Err("duplicate case".into());
+        }
+    }
+    let mut scopes = BTreeMap::new();
+    for record in
+        csv::Reader::from_path(docs.join("annual-amendment-scope.csv"))?.deserialize::<Scope>()
+    {
+        let s = record?;
+        let key = (s.cik.clone(), s.accession.clone());
+        if screener::model::sha256(s.source_text.as_bytes()) != s.line_sha256
+            || scopes.insert(key, s).is_some()
+        {
+            return Err("invalid scope evidence".into());
+        }
+    }
+    if cases.len() != 419 || scopes.len() != 127 {
+        return Err("missing review rows".into());
+    }
+    let mut changes = 0usize;
+    let mut prose = 0usize;
+    for record in csv::Reader::from_path(docs.join("annual-outcomes.csv"))?.deserialize::<Outcome>()
+    {
+        let r = record?;
+        let key = (r.cik, r.accession);
+        let v = cases.remove(&key).ok_or("unexpected outcome")?;
+        if v.get("action") != Some(&json!(r.action))
+            || v.get("before") != Some(&json!(r.previous))
+            || v.get("primary_url") != Some(&json!(r.primary_url))
+            || r.finding.is_empty()
+            || r.next_evidence.is_empty()
+        {
+            return Err("unmatched outcome".into());
+        }
+        if let Some(amendment) = v.get("amendment") {
+            let pc = v
+                .get("percentage_changes")
+                .and_then(Value::as_array)
+                .ok_or("unchecked percentages")?;
+            let g = v.get("gaap_comparison").ok_or("missing comparison")?;
+            let differences = g
+                .get("different")
+                .and_then(Value::as_array)
+                .map_or(0, Vec::len);
+            changes = changes.checked_add(differences).ok_or("too many changes")?;
+            prose = prose.checked_add(pc.len()).ok_or("too many changes")?;
+            if r.action == "reconcile_amendment" {
+                let s = scopes.remove(&key).ok_or("missing scope")?;
+                let matches =
+                    usize::try_from(g.get("equal").and_then(Value::as_u64).unwrap_or_default())?;
+                let compared = matches.checked_add(differences).ok_or("invalid count")?;
+                if !r.finding.contains(&s.topic)
+                    || r.primary_url != s.primary_url
+                    || amendment.pointer("/original/url") != Some(&json!(s.original_url))
+                    || s.amounts_compared != compared
+                    || s.gaap_differences != (compared > 0).then_some(differences)
+                    || s.percentage_lines_changed != pc.len()
+                {
+                    return Err("inconsistent amendment scope".into());
+                }
+            }
+        }
+    }
+    if !cases.is_empty() || !scopes.is_empty() || changes != 334 || prose != 1 {
+        return Err("changed amendment coverage".into());
+    }
+    Ok(())
+}

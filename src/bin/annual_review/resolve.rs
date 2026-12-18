@@ -83,6 +83,7 @@ struct Input<'a> {
     detail: Option<(String, String)>,
     extra: Option<(String, String)>,
     sic: Option<String>,
+    recovery: Option<String>,
 }
 fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Result<Value> {
     let row = input.row;
@@ -103,9 +104,23 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         .flat_map(|r| r.exhibits.values())
         .map(|h| store.read(h, MAX_PAYLOAD_BYTES))
         .collect::<Result<Vec<_>>>()?;
+    let submission = input
+        .recovery
+        .as_ref()
+        .map(|h| store.read(h, MAX_PAYLOAD_BYTES))
+        .transpose()?;
+    let recovered = match (submission.as_deref(), input.extra.as_ref()) {
+        (Some(full), Some((name, _))) => Some(super::supplement::recover(row, &bytes, full, name)?),
+        _ => None,
+    };
+    let primary = recovered.map_or(bytes.as_slice(), |v| v.0);
     let report =
-        filing::parse_with_exhibits(&bytes, Some(&row.form), Some(&row.cik), None, &exhibits)?;
-    if report.sha256 != row.raw_hash || report.form != row.form {
+        filing::parse_with_exhibits(primary, Some(&row.form), Some(&row.cik), None, &exhibits)?;
+    let mut recovery = Value::Null;
+    if let Some((html, xml)) = recovered {
+        recovery = json!({"submission":input.recovery,"primary":store.put(html)?,"xml":store.put(xml)?,"delivered_xml":input.extra.as_ref().map(|p|&p.1)});
+    }
+    if (recovered.is_none() && report.sha256 != row.raw_hash) || report.form != row.form {
         return Err("primary hash or form mismatch".into());
     }
     let hash = store.put(&serde_json::to_vec(&report)?)?;
@@ -149,12 +164,20 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     let check_single = !joint
         && history.is_some()
         && row.form == "10-K"
-        && (row.companyfacts_count == 0 || !exhibits.is_empty() || drift);
+        && (row.companyfacts_count == 0
+            || !exhibits.is_empty()
+            || drift
+            || recovered.is_some()
+            || report.issues.iter().any(|i| i.contains("CIK")));
     let mut evidence = Value::Null;
     let mut quarterly = Value::Null;
     let mut verified_joint = false;
     let mut verified_submission = false;
     if let (Some(m), Some((file, digest))) = (&member, &input.extra) {
+        let digest = recovery
+            .get("xml")
+            .and_then(Value::as_str)
+            .unwrap_or(digest);
         let data = store.read(digest, MAX_PAYLOAD_BYTES)?;
         let proof = if file.ends_with(".xml") {
             match screener::dossier::ixbrl::instance::extracted(&data) {
@@ -196,7 +219,14 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
                         .and_then(Value::as_str)
                         .ok_or("missing scope")?;
                     let scoped = serde_json::from_slice(&store.load(scope)?)?;
-                    if let Some(record) = statements.compare(row, &m.ids, file, &result, &scoped) {
+                    let compared = if let (Some(reg), Some(_)) = (input.registration, recovered) {
+                        let correction = statements
+                            .correction(row, &store.read(&reg.header, MAX_PAYLOAD_BYTES)?);
+                        statements.compare_checked(row, &m.ids, file, &result, &scoped, correction)
+                    } else {
+                        statements.compare(row, &m.ids, file, &result, &scoped)
+                    };
+                    if let Some(record) = compared {
                         if record.get("identity") != Some(&json!(true))
                             || record
                                 .get("disputed")
@@ -222,16 +252,41 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     if joint && !verified_joint {
         flags.insert("joint filing requires issuer-specific fact attribution".into());
     }
+    let exemption = if row.form == "10-K"
+        && report.issues.contains("key annual item 1A not located")
+        && !report.lines.iter().any(|l| {
+            l.trim_end_matches(['.', ':'])
+                .eq_ignore_ascii_case("risk factors")
+        })
+        && report.items.iter().any(|v| v.item == "1")
+        && report.items.iter().any(|v| v.item == "7")
+    {
+        filing::smaller_reporting_company(&report.lines)
+    } else {
+        None
+    };
+    let host_only = evidence.pointer("/checks/host_only") == Some(&json!(true));
+    let verified_balances = quarterly.get("verified") == Some(&json!(true));
+    let verified_host = host_only
+        && verified_balances
+        && evidence.pointer("/checks/attributed") == Some(&json!(true));
+    if host_only && !verified_host {
+        verified_joint = false;
+        flags.insert("host-only mapping needs independent balance sheet".into());
+    }
     let remaining: BTreeSet<_> = report
         .issues
         .iter()
         .filter(|issue| {
+            if exemption.is_some() && issue.as_str() == "key annual item 1A not located" {
+                return false;
+            }
             if verified_submission
                 && issue.as_str() == "expected issuer CIK cannot be verified from document"
             {
                 return false;
             }
-            !verified_joint
+            !(verified_joint || verified_host)
                 || !matches!(
                     issue.as_str(),
                     "conflicting issuer CIKs in filing"
@@ -241,7 +296,11 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         })
         .cloned()
         .collect();
-    let verified_balances = quarterly.get("verified") == Some(&json!(true));
+    if recovered.is_some()
+        && (!verified_balances || evidence.pointer("/checks/attributed") != Some(&json!(true)))
+    {
+        flags.insert("recovered instance needs independent financial validation".into());
+    }
     let historical_sic = drift
         && history.is_some()
         && verified_balances
@@ -270,6 +329,14 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         flags.insert("missing item boundaries".into());
     }
     for reason in &row.cross_checks {
+        if recovered.is_some()
+            && verified_balances
+            && reason == "Inline facts absent despite Submissions indicator"
+            && report.inline_xbrl.is_some()
+        {
+            continue;
+        }
+
         if !matches!(
             reason.as_str(),
             "Cover form not found" | "Missing report period" | "No items located"
@@ -303,6 +370,7 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
             "no corroborating Companyfacts observations",
             "no period-end Companyfacts observations",
             "Inline facts but no matching Companyfacts observations",
+            "Companyfacts issuer identity unverified",
         ] {
             if flags.remove(gap) {
                 coverage_gaps.insert(gap);
@@ -320,7 +388,8 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     } else {
         "review"
     };
-    let scoped_only = joint || historical_sic || !coverage_gaps.is_empty();
+    let scoped_only =
+        joint || host_only || historical_sic || !coverage_gaps.is_empty() || recovered.is_some();
     let equities = match (&report.inline_xbrl, &report.report_period_end) {
         (Some(doc), Some(period)) if status == "resolved" && !scoped_only && row.form == "10-K" => {
             super::watchlist::equities(doc, &row.cik, period)
@@ -359,7 +428,7 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         "raw_hash":row.raw_hash,"previous_hash":row.parsed_hash,"parsed_hash":hash,
         "detail_hash":detail_hash,"detail_cik":source_cik,"filer_count":count,"sic":sic,
         "report_period":report.report_period_end,"item_count":report.items.len(),
-        "registration":history,"sic_at_filing_only":historical_sic,"quarterly":quarterly,"companyfacts_gaps":coverage_gaps,"evidence":evidence,"remaining_issues":remaining,"status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
+        "recovery":recovery,"smaller_reporting_company_line":exemption,"registration":history,"sic_at_filing_only":historical_sic,"quarterly":quarterly,"companyfacts_gaps":coverage_gaps,"evidence":evidence,"remaining_issues":remaining,"status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
     )
 }
 pub(super) struct Output<'a> {
@@ -448,7 +517,27 @@ pub(super) fn run(
         if reg.is_some() && extra.is_none() {
             return Err("missing corroborated supplement".into());
         }
+        let recovery = if reg.is_some()
+            && extra
+                .as_ref()
+                .is_some_and(|(name, _)| name.ends_with(".xml"))
+            && row
+                .issues
+                .iter()
+                .any(|s| s.starts_with("inline XBRL unavailable"))
+        {
+            details
+                .query_row(
+                    "select hash from supplements where cik=? and accession=? and doc=?",
+                    params![row.cik, row.accession, format!("{}.txt", row.accession)],
+                    |r| r.get(0),
+                )
+                .optional()?
+        } else {
+            None
+        };
         inputs.push(Input {
+            recovery,
             statements: source,
             registration: reg,
             row,

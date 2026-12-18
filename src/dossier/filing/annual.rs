@@ -264,7 +264,7 @@ pub(super) fn shared_notice(
     let after = first.checked_add(count)?;
     let text = lines
         .get(after)
-        .filter(|s| s.len() <= 800)?
+        .filter(|s| s.len() <= 1600)?
         .to_ascii_lowercase();
     if (text.starts_with("with respect to this part iii, incorporated by reference herein pursuant to rule") && text.contains("appearing in the proxy statement filed pursuant to regulation 14a"))
         || (text.starts_with("the information required by each of items 10, 11, 12, 13, and 14, except as included below, is incorporated herein by reference") && text.contains("proxy statement"))

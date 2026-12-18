@@ -1,5 +1,7 @@
 # Annual filing recheck and 8-K holds
 
+This is the previous review. The [follow-up on all 419 rows](annual-casework.md) contains the updated decisions and screening list.
+
 **112 of the 517 previously open rows cleared.** Of those, 79 passed the annual checks for screening and 33 support only the verified facts for that registrant. The remaining 405 stayed open. The new non-reliance check also reopened 14 earlier passes, leaving **419 open rows for 389 issuers**. A row means a CIK and accession pair. Joint filings can have multiple rows.
 
 | All 2,263 flagged rows | Count | Treatment |

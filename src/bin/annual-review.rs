@@ -1,14 +1,20 @@
 //! Reconcile annual review rows against the SEC filing detail and archived primary.
 #[path = "annual_review/attribution.rs"]
 mod attribution;
+#[path = "annual_review/examine.rs"]
+mod examine;
 #[path = "annual_review/master.rs"]
 mod master;
 #[path = "annual_review/notices.rs"]
 mod notices;
 #[path = "us_archive/objects.rs"]
 mod objects;
+#[path = "annual_review/printed.rs"]
+mod printed;
 #[path = "annual_review/registration.rs"]
 mod registration;
+#[path = "annual_review/related.rs"]
+mod related;
 #[path = "annual_review/resolve.rs"]
 mod resolve;
 #[path = "annual_review/statements.rs"]
@@ -75,6 +81,22 @@ enum Command {
         /// Expected SHA-256 of the original quarterly ZIP.
         #[arg(long, requires = "statements")]
         statements_sha256: Vec<String>,
+    },
+    /// Trace the prior open queue through a replay and verify supporting reports.
+    Examine {
+        db: PathBuf,
+        objects: PathBuf,
+        prior: PathBuf,
+        replay: PathBuf,
+        locations: PathBuf,
+        output: PathBuf,
+    },
+    /// Download missing original reports, follow-up filings and full submissions.
+    FetchRelated {
+        db: PathBuf,
+        prior: PathBuf,
+        #[arg(long, default_value = "policy.toml")]
+        policy: PathBuf,
     },
     /// Cache 8-K and 8-K/A non-reliance notices for all reviewed issuers.
     FetchNotices {
@@ -312,6 +334,50 @@ fn main() -> Result<()> {
         gzip: true,
     };
     match args.command {
+        Command::Examine {
+            db: archive,
+            objects,
+            prior,
+            replay,
+            locations,
+            output,
+        } => {
+            let lock = File::open(&archive)?;
+            lock.try_lock_shared()?;
+            let archive =
+                Connection::open_with_flags(archive, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            examine::run(examine::Run {
+                db: &db,
+                store: &store,
+                rows: &rows,
+                archive: &archive,
+                raw: &Objects {
+                    dir: &objects,
+                    gzip: false,
+                },
+                prior: &prior,
+                replay: &replay,
+                locations: &locations,
+                output: &output,
+            })
+        }
+        Command::FetchRelated {
+            db: archive,
+            prior,
+            policy,
+        } => {
+            let lock = File::open(&archive)?;
+            lock.try_lock_shared()?;
+            let archive =
+                Connection::open_with_flags(archive, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let list = related::list(&archive, &related::ledger(&rows, &prior)?)?;
+            related::fetch(
+                list,
+                &db,
+                &store,
+                SecDocumentFetcher::archive(&screener::policy::load(&policy)?.0),
+            )
+        }
         Command::FetchNotices {
             db: archive,
             policy,

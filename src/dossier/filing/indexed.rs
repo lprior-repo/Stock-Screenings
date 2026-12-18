@@ -587,7 +587,10 @@ pub(super) fn embedded(
     let Some(lower) = line
         .to_ascii_lowercase()
         .strip_prefix(&format!("item {code}"))
-        .map(|s| s.trim_matches([' ', '.', '|']).to_owned())
+        .map(|s| {
+            s.trim_matches([' ', '.', '|', '—', '–'])
+                .replace("by-laws", "bylaws")
+        })
     else {
         return false;
     };

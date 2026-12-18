@@ -22,6 +22,7 @@ struct Submission {
     period: String,
     filed: String,
     instance: String,
+    accepted: String,
 }
 #[derive(Deserialize)]
 struct Number {
@@ -155,6 +156,48 @@ impl Statements {
             .insert(Decimal::from_str_exact(&n.value)?);
         Ok(())
     }
+    // A later EDGAR change can backdate the filing. Keep the quarterly
+    // dates in the proof. Permit only a one-day change and require the
+    // original acceptance minute, full submission and end-of-month period.
+    pub(super) fn correction(&self, row: &Row, bytes: &[u8]) -> Option<Value> {
+        let s = self.filings.get(&row.accession)?;
+        let top = std::str::from_utf8(bytes).ok()?.split("<FILER>").next()?;
+        let field = |name: &str| {
+            let mut values = top.lines().filter_map(|v| v.trim().strip_prefix(name));
+            let first = values.next()?;
+            values.next().is_none().then_some(first)
+        };
+        let change = field("<DATE-OF-FILING-DATE-CHANGE>")?;
+        let accepted = field("<ACCEPTANCE-DATETIME>")?;
+        let format = time::format_description::parse_borrowed::<2>("[year][month][day]").ok()?;
+        let date = |v: &str| time::Date::parse(v, &format).ok();
+        let original = date(&s.filed)?;
+        let revised = date(field("<FILING-DATE>")?)?;
+        let day = date(accepted.get(..8)?)?;
+        let period = date(&s.period)?;
+        let actual = date(field("<PERIOD>")?)?;
+        let stamp = s
+            .accepted
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect::<String>();
+        if revised.next_day()? != original
+            || date(change)? <= original
+            || !(day == original || day == revised)
+            || accepted.get(..12)? != stamp.get(..12)?
+            || period.month() != actual.month()
+            || period.year() != actual.year()
+            || period.next_day()?.day() != 1
+            || !(0..=6).contains(&period.to_julian_day().checked_sub(actual.to_julian_day())?)
+            || revised.to_string() != row.filed
+            || Some(actual.to_string()) != row.indexed_period
+        {
+            return None;
+        }
+        Some(
+            json!({"quarterly_filed":s.filed,"quarterly_period":s.period,"quarterly_accepted":s.accepted,"header_changed":change,"header_period":actual.to_string(),"header_filed":row.filed}),
+        )
+    }
     pub(super) fn compare(
         &self,
         row: &Row,
@@ -162,6 +205,17 @@ impl Statements {
         file: &str,
         proof: &Value,
         doc: &IxbrlDocument,
+    ) -> Option<Value> {
+        self.compare_checked(row, ids, file, proof, doc, None)
+    }
+    pub(super) fn compare_checked(
+        &self,
+        row: &Row,
+        ids: &BTreeSet<String>,
+        file: &str,
+        proof: &Value,
+        doc: &IxbrlDocument,
+        correction: Option<Value>,
     ) -> Option<Value> {
         let s = self.filings.get(&row.accession)?;
         let host = proof.get("host_cik")?.as_str()?;
@@ -175,8 +229,8 @@ impl Statements {
         let identity = &filers == ids
             && ids.len() == s.nciks
             && host == format!("{:0>10}", s.cik)
-            && s.filed == row.filed.replace('-', "")
-            && s.period == period.replace('-', "")
+            && (correction.is_some()
+                || (s.filed == row.filed.replace('-', "") && s.period == period.replace('-', "")))
             && s.form == row.form
             && s.instance == file;
         let label = match proof.get("legal_entity_member")? {
@@ -240,13 +294,23 @@ impl Statements {
         {
             disputed.insert("unbalanced balance sheet");
         }
+        // Some investment issuers publish the two components but no
+        // combined total. Require exact decimal equality in all three tags.
+        let components = match (
+            matching.get("Assets"),
+            matching.get("Liabilities"),
+            matching.get("StockholdersEquity"),
+        ) {
+            (Some(a), Some(l), Some(e)) => l.checked_add(**e) == Some(**a),
+            _ => false,
+        };
         let verified = identity
             && matching.len() >= 3
             && matching.contains_key("Assets")
-            && matching.contains_key("LiabilitiesAndStockholdersEquity")
+            && (matching.contains_key("LiabilitiesAndStockholdersEquity") || components)
             && disputed.is_empty();
         Some(
-            json!({"zip_sha256":self.digest,"identity":identity,"coreg":if consolidated{""}else{label},"consolidated_member":if consolidated{Some(label)}else{None},"matched_usd":matching,"disputed":disputed,"verified":verified}),
+            json!({"filing_date_correction":correction,"components_equal_assets":components,"zip_sha256":self.digest,"identity":identity,"coreg":if consolidated{""}else{label},"consolidated_member":if consolidated{Some(label)}else{None},"matched_usd":matching,"disputed":disputed,"verified":verified}),
         )
     }
 }
@@ -271,6 +335,7 @@ mod tests {
                 filed: "20260119".into(),
                 period: "20251231".into(),
                 instance: "i.xml".into(),
+                accepted: String::new(),
             },
         );
         let record = |tag: &str, value: &str| Number {
@@ -374,5 +439,45 @@ mod tests {
             return Err("quoted tab shifted the balance".into());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod date_tests {
+    use super::*;
+    #[test]
+    fn late_date_updates_must_match_both_acceptance_and_period() {
+        let (mut row, _) = crate::resolve::tests::sample();
+        row.filed = "2026-03-30".into();
+        row.indexed_period = Some("2025-12-28".into());
+        let mut data = Statements::default();
+        data.filings.insert(
+            row.accession.clone(),
+            Submission {
+                adsh: row.accession.clone(),
+                cik: "2".into(),
+                aciks: String::new(),
+                nciks: 1,
+                form: "10-K".into(),
+                period: "20251231".into(),
+                filed: "20260331".into(),
+                instance: "a.xml".into(),
+                accepted: "2026-03-31 07:46:00.0".into(),
+            },
+        );
+        let header = "<SEC-HEADER>\n<ACCEPTANCE-DATETIME>20260331074628\n<FILING-DATE>20260330\n<PERIOD>20251228\n<DATE-OF-FILING-DATE-CHANGE>20260422\n<FILER>";
+        assert!(data.correction(&row, header.as_bytes()).is_some());
+        for (from, to) in [
+            ("074628", "074728"),
+            ("20260422", "20260331"),
+            ("20251228", "20251128"),
+            ("20260330", "20260328"),
+            ("DATE-OF-FILING-DATE-CHANGE", "OTHER"),
+        ] {
+            assert!(
+                data.correction(&row, header.replace(from, to).as_bytes())
+                    .is_none()
+            );
+        }
     }
 }

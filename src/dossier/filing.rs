@@ -1,6 +1,7 @@
 //! Full-text 10-K / 8-K review. All offsets refer to the exported lines,
 //! never to raw EDGAR bytes. Repeated headings remain visible for review.
 mod annual;
+mod evidence;
 mod indexed;
 use super::{sections::render_document, types::IxbrlDocument};
 use crate::{
@@ -16,6 +17,58 @@ const ANNUAL: &[&str] = &[
 ];
 const REQUIRED: &[&str] = &["1", "1A", "7", "8", "9A", "15"];
 const MAX_DOCS: usize = 512;
+
+/// Return the one-based cover line bearing the checked smaller reporting
+/// company box. Do not infer status from the list of categories or prose.
+pub fn smaller_reporting_company(lines: &[String]) -> Option<usize> {
+    let mut found = None;
+    let clean = |c| matches!(c, ' ' | '|' | ':');
+    for (i, line) in lines.iter().take(100).enumerate() {
+        if line.len() > 220 {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        let Some((prefix, value)) = lower.split_once("smaller reporting company") else {
+            continue;
+        };
+        let leading = prefix.trim_matches(clean);
+        if !(leading.is_empty()
+            || leading.starts_with("non-accelerated filer")
+                && leading
+                    .trim_start_matches("non-accelerated filer")
+                    .trim_matches(clean)
+                    .chars()
+                    .all(|c| matches!(c, '☑' | '☒' | '☐' | 'x' | '¨')))
+        {
+            continue;
+        }
+        if found.is_some() {
+            return None;
+        }
+        let mut at = i;
+        let mut check = value.trim_matches(clean);
+        if check.is_empty() {
+            at = i.checked_add(1)?;
+            check = lines.get(at)?.trim_matches(clean);
+            if !lines
+                .get(i.checked_sub(2)?)?
+                .trim_matches(clean)
+                .eq_ignore_ascii_case("non-accelerated filer")
+                || !matches!(
+                    lines.get(i.checked_sub(1)?)?.trim_matches(clean),
+                    "☑" | "☒" | "☐"
+                )
+            {
+                return None;
+            }
+        }
+        if !matches!(check, "☑" | "☒") {
+            return None;
+        }
+        found = Some(at.checked_add(1)?);
+    }
+    found
+}
 
 #[derive(Serialize)]
 pub struct Filing {
@@ -521,6 +574,7 @@ fn annual_subheadings(
         }
     }
     let mut last = String::new();
+    let mut previous_heading = 0;
     cuts.retain(|(idx, codes)| {
         let Some(line) = lines.get(*idx) else {
             return true;
@@ -529,6 +583,10 @@ fn annual_subheadings(
             last.clear();
             return true;
         };
+        if label == &last && evidence::continuation(lines, *idx, label, previous_heading) {
+            return false;
+        }
+        previous_heading = *idx;
         let current = annual::continuation_title(line, lines.get(idx.saturating_add(1)), pattern);
         if let Some((ref key, continued)) = current
             && label == &last
@@ -641,6 +699,7 @@ fn statement_pointer(lines: &[String]) -> bool {
         "set forth on pages ",
         "listed in the index appearing under item 15(a)(1)",
         "contained in part iv, item 15 of this form 10-k",
+        "contained in part iv of this form 10-k and is hereby incorporated herein by reference",
         "set forth immediately following the signature pages",
         "beginning on page",
         "commencing on page",
@@ -673,6 +732,8 @@ fn statement_pointer(lines: &[String]) -> bool {
         .iter()
         .any(|s| text.contains(s)))
         || text == "the response to this item is submitted as a separate section of this report."
+        || text=="the response to this item is submitted in a separate section of this form 10-k."
+        || (text.starts_with("the report of independent registered public accounting firm, our consolidated financial statements, and the accompanying notes to consolidated financial statements that are filed as part of this annual report are listed under ") && text.ends_with("and are set forth immediately following the signature pages of this annual report.") && text.contains("item 15. exhibits, financial statement schedules"))
 }
 
 fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Result<Vec<Item>> {
@@ -742,7 +803,11 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                 }
             }
         }
-        if annual && !labels.is_empty() && indexed::embedded(lines, idx, &labels, &cuts) {
+        if annual
+            && !labels.is_empty()
+            && (indexed::embedded(lines, idx, &labels, &cuts)
+                || evidence::cross_reference(lines, idx))
+        {
             continue;
         }
         if annual
@@ -774,10 +839,13 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     }
     if let Some(variants) = &variant_pattern {
         remove_running_heads(lines, &mut cuts, &pattern);
+        evidence::running_heads(lines, &mut cuts);
         annual_subheadings(lines, &mut cuts, variants);
         indexed::correct_captions(lines, &mut cuts);
         indexed::recover(lines, &mut cuts);
         indexed::paired_statements(lines, &mut cuts);
+        evidence::paired_reference(lines, &mut cuts);
+        evidence::recover(lines, &mut cuts);
         if cuts.len() > 10_000 {
             return Err(Error::Limit("filing item boundaries".into()));
         }
@@ -816,6 +884,49 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                     return true;
                 }
                 if *start < 400 && indexed::empty_index_cell(lines, *start, body, &pattern) {
+                    return true;
+                }
+                if ((*start < 600
+                    && title.to_ascii_lowercase().contains("form 10-k summary")
+                    && title.ends_with('|')
+                    && body.first().is_some_and(|s| {
+                        page_number(s)
+                            || s.starts_with("Signatures |")
+                            || s.starts_with("You should rely only on the information")
+                    }))
+                    || (title.contains("........")
+                        && title.ends_with(|c: char| c.is_ascii_digit())))
+                    && codes.iter().any(repeated_later)
+                {
+                    return true;
+                }
+                if *start < 200
+                && body.is_empty()
+                && title.eq_ignore_ascii_case(
+                    "item 9c. disclosure regarding foreign jurisdictions that prevent inspections",
+                )
+                && lines
+                    .get(start.saturating_add(1))
+                    .is_some_and(|s| s.eq_ignore_ascii_case("part iii"))
+                && lines.get(..*start).is_some_and(|prior| {
+                    prior
+                        .iter()
+                        .rev()
+                        .take(12)
+                        .filter(|s| annual::contents_number(s))
+                        .count()
+                        >= 4
+                })
+            {
+                return true;
+            }
+                if title.eq_ignore_ascii_case("item 1: business")
+                    && body
+                        .first()
+                        .is_some_and(|l| l.eq_ignore_ascii_case("contents of item 1 | page"))
+                    && body.iter().filter(|l| page_number(l)).count() >= 20
+                    && codes.iter().any(repeated_later)
+                {
                     return true;
                 }
                 if toc_page(title) {
@@ -904,6 +1015,17 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             if lower.contains("balance sheets")
                 && lower.contains("cash flows")
                 && (lower.contains("independent registered public accounting firm")
+                    || lines
+                        .get(start.saturating_sub(80)..start)
+                        .is_some_and(|prior| {
+                            prior.iter().any(|s| {
+                                s.eq_ignore_ascii_case(
+                                    "report of independent registered public accounting firm",
+                                )
+                            }) && prior.iter().any(|s| {
+                                s.eq_ignore_ascii_case("opinion on the financial statements")
+                            })
+                        })
                     || (lower.contains("notes to consolidated financial statements")
                         && lower.contains("statements of operations")
                         && lines.get(..start).is_some_and(|prior| {
@@ -916,10 +1038,13 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             {
                 for &(first, after, score) in &entries {
                     if first < start
-                        && score.is_some_and(|n| (40..=360).contains(&n))
+                        && score.is_some_and(|n| n >= 40)
                         && lines
                             .get(first.saturating_add(1)..after)
-                            .is_some_and(statement_pointer)
+                            .is_some_and(|body| {
+                                (score.is_some_and(|n| n <= 380) && statement_pointer(body))
+                                    || evidence::index_pointer(body)
+                            })
                     {
                         reference_lines.push(first.saturating_add(1));
                     }
@@ -934,14 +1059,26 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             issues.insert(format!("Item {code} has multiple substantive candidates"));
         }
         let shared = if annual {
-            annual::shared_notice(lines, start, &code, &pattern)
+            evidence::dual_notice(lines, start, &code, &pattern)
+                .map(|(proxy, omission)| {
+                    reference_lines.push(proxy);
+                    (omission, true)
+                })
+                .or_else(|| annual::shared_notice(lines, start, &code, &pattern))
+                .or_else(|| evidence::notice(lines, start, &code, &pattern))
         } else {
             None
         };
         if let Some((line, _)) = shared {
             reference_lines.push(line);
         }
+        let inline = if annual && size == 0 {
+            evidence::inline(title, &code)
+        } else {
+            None
+        };
         if size == 0
+            && inline.is_none()
             && shared.is_none()
             && !(annual
                 && [
@@ -977,7 +1114,8 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             reference_lines,
             subsections,
             occurrences: entries.iter().map(|v| v.0.saturating_add(1)).collect(),
-            incorporated_by_reference: shared.is_some_and(|(_, proxy)| proxy)
+            incorporated_by_reference: inline == Some(true)
+                || shared.is_some_and(|(_, proxy)| proxy)
                 || body
                     .to_ascii_lowercase()
                     .contains("incorporated by reference"),
