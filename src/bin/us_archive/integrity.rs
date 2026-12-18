@@ -50,10 +50,59 @@ pub(super) fn check_items(report: &Value) -> Result<()> {
     Ok(())
 }
 
+/// Primary annual HTML usually has no submission header. The parser
+/// can assign "parsed" only when the issuer in the report matches the job.
+/// A valid document hash alone cannot detect a swap between two issuers.
+pub(super) fn check_annual(report: &Value, cik: &str, state: &str) -> Result<()> {
+    let issues = report
+        .get("issues")
+        .and_then(Value::as_array)
+        .ok_or("missing annual issues")?;
+    match state {
+        "review" if !issues.is_empty() => return Ok(()),
+        "parsed" if issues.is_empty() => {}
+        _ => return Err("annual state and issues disagree".into()),
+    }
+    let mut ids = report
+        .pointer("/cover_facts/dei:EntityCentralIndexKey")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .chain(report.pointer("/submission_header/cik"))
+        .peekable();
+    if ids.peek().is_none()
+        || !ids.all(|id| {
+            id.as_str().is_some_and(|text| {
+                let text = text.trim();
+                let value = text.trim_start_matches('0');
+                !value.is_empty()
+                    && text.len() <= 10
+                    && text.bytes().all(|b| b.is_ascii_digit())
+                    && value == cik.trim_start_matches('0')
+            })
+        })
+    {
+        return Err("parsed annual issuer mismatch or absent cover identity".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn reject_swapped_or_unverified_annual_issuer_and_suppressed_warnings() {
+        let cover = json!({"issues":[], "cover_facts":{"dei:EntityCentralIndexKey":["123"]}});
+        assert!(check_annual(&cover, "0000000123", "parsed").is_ok());
+        assert!(check_annual(&cover, "0000000124", "parsed").is_err());
+        assert!(check_annual(&cover, "0000000123", "review").is_err());
+        assert!(check_annual(&json!({"issues":[]}), "0000000123", "parsed").is_err());
+        let conflict = json!({"issues":["CIK mismatch"], "cover_facts":{"dei:EntityCentralIndexKey":["123","124"]}});
+        assert!(check_annual(&conflict, "0000000123", "parsed").is_err());
+        assert!(check_annual(&conflict, "0000000123", "review").is_ok());
+    }
+
     #[test]
     fn validate_heading_bounds_and_multiline_body_hash() -> Result<()> {
         let report = json!({"lines":["cover","Item 1","first","second","Item 2"],

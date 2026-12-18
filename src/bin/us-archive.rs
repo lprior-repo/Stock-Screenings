@@ -902,6 +902,10 @@ fn verify(db: &Connection, dir: &Path, manifest: Option<&Path>) -> Result<()> {
         let h = parsed.ok_or("missing parsed object")?;
         let obj: serde_json::Value = serde_json::from_slice(&store.load(&h)?)?;
         if screener::dossier::filing::supported(&form) {
+            if form.starts_with("10-K") {
+                integrity::check_annual(&obj, &cik, &state)
+                    .map_err(|e| format!("{cik} {acc} {e}"))?;
+            }
             integrity::check_items(&obj)
                 .map_err(|e| format!("{cik} {acc} item verification failed: {e}"))?;
         }
