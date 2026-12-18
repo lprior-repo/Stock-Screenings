@@ -10,6 +10,8 @@ mod attribution;
 mod dispositions;
 #[path = "annual_review/examine.rs"]
 mod examine;
+#[path = "annual_review/followup.rs"]
+mod followup;
 #[path = "annual_review/master.rs"]
 mod master;
 #[path = "annual_review/notices.rs"]
@@ -66,6 +68,14 @@ struct Args {
 enum Command {
     /// Reconcile the frozen August 4 evidence without overriding screening restrictions.
     Dispositions { docs: PathBuf, output: PathBuf },
+    /// Replay the outstanding cases. Optionally verify each excerpt against raw SEC bytes.
+    Followup {
+        docs: PathBuf,
+        output: PathBuf,
+        /// Raw primary documents named by dashed accession.
+        #[arg(long)]
+        responses: Option<PathBuf>,
+    },
     /// Check original annual balances and reviewed section evidence for every hold.
     Trace {
         objects: PathBuf,
@@ -358,6 +368,11 @@ fn main() -> Result<()> {
     };
     match args.command {
         Command::Dispositions { docs, output } => dispositions::run(&docs, &output),
+        Command::Followup {
+            docs,
+            output,
+            responses,
+        } => followup::run(&docs, &output, responses.as_deref()),
         Command::Trace {
             objects,
             ledger,
