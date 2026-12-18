@@ -78,6 +78,37 @@ fn verify(doc: &IxbrlDocument, filing: &FilingEvidence, cik: &str) -> Result<()>
 }
 
 fn parse(bytes: &[u8]) -> Result<IxbrlDocument> {
+    parse_document(bytes, false)
+}
+
+/// Parse an EDGAR-generated instance, including DEI-only amendment covers.
+/// The caller must verify the source accession, date, form and registrants.
+/// This does not relax the requirements for standalone historical exhibits.
+pub fn extracted(bytes: &[u8]) -> Result<IxbrlDocument> {
+    if u64::try_from(bytes.len()).map_err(|_| invalid())? > MAX_PAYLOAD_BYTES {
+        return Err(invalid());
+    }
+    parse_document(bytes, true)
+}
+
+fn namespace_ok(
+    e: &quick_xml::events::BytesStart<'_>,
+    decoder: Decoder,
+    prefix: &[u8],
+    expected: &str,
+    extracted: bool,
+    bytes: &[u8],
+) -> Result<bool> {
+    let key = [b"xmlns:".as_slice(), prefix].concat();
+    let needle = [prefix, b":"].concat();
+    Ok(match attr_value(e, decoder, &key)? {
+        Some(ns) if prefix == b"us-gaap" => ns.starts_with(expected),
+        Some(ns) => ns == expected,
+        None => extracted && !bytes.windows(needle.len()).any(|s| s == needle),
+    })
+}
+
+fn parse_document(bytes: &[u8], extracted: bool) -> Result<IxbrlDocument> {
     let text = std::str::from_utf8(bytes).map_err(|_| invalid())?;
     let mut reader = Reader::from_str(text);
     let decoder = reader.decoder();
@@ -97,12 +128,30 @@ fn parse(bytes: &[u8]) -> Result<IxbrlDocument> {
                     || !matches!(name.as_ref(), b"xbrli:xbrl" | b"xbrl")
                     || attr_value(e, decoder, ns)?.as_deref()
                         != Some("http://www.xbrl.org/2003/instance")
-                    || attr_value(e, decoder, b"xmlns:iso4217")?.as_deref()
-                        != Some("http://www.xbrl.org/2003/iso4217")
-                    || attr_value(e, decoder, b"xmlns:xbrldi")?.as_deref()
-                        != Some("http://xbrl.org/2006/xbrldi")
-                    || !attr_value(e, decoder, b"xmlns:us-gaap")?
-                        .is_some_and(|s| s.starts_with("http://fasb.org/us-gaap/"))
+                    || !namespace_ok(
+                        e,
+                        decoder,
+                        b"iso4217",
+                        "http://www.xbrl.org/2003/iso4217",
+                        extracted,
+                        bytes,
+                    )?
+                    || !namespace_ok(
+                        e,
+                        decoder,
+                        b"xbrldi",
+                        "http://xbrl.org/2006/xbrldi",
+                        extracted,
+                        bytes,
+                    )?
+                    || !namespace_ok(
+                        e,
+                        decoder,
+                        b"us-gaap",
+                        "http://fasb.org/us-gaap/",
+                        extracted,
+                        bytes,
+                    )?
                     || !attr_value(e, decoder, b"xmlns:dei")?
                         .is_some_and(|s| s.starts_with("http://xbrl.sec.gov/dei/"))
                 {
@@ -248,6 +297,37 @@ mod tests {
         filing.form = "10-K/A".into();
         assert!(verify(&doc, &filing, "0000000001").is_err());
         Ok(())
+    }
+
+    #[test]
+    fn extracted_cover_may_omit_only_unused_namespaces() {
+        let text = r#"<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:dei="http://xbrl.sec.gov/dei/2025"><dei:DocumentType contextRef="c">10-K/A</dei:DocumentType></xbrl>"#;
+        assert!(extracted(text.as_bytes()).is_ok());
+        assert!(parse(text.as_bytes()).is_err());
+        assert!(
+            extracted(
+                text.replace("dei:DocumentType", "us-gaap:Assets")
+                    .as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            extracted(
+                text.replace(
+                    "</xbrl>",
+                    "<unit id='u'><measure>iso4217:USD</measure></unit></xbrl>"
+                )
+                .as_bytes()
+            )
+            .is_err()
+        );
+        assert!(
+            extracted(
+                text.replace("http://xbrl.sec.gov/dei/", "https://example.org/")
+                    .as_bytes()
+            )
+            .is_err()
+        );
     }
 
     #[test]

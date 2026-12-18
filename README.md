@@ -6,7 +6,7 @@ Start with the [investment framework](docs/FRAMEWORK.txt). The Rust CLI archives
 
 Use the [national filing inventory](docs/national-filings.md) to download and index the SEC bulk archives, fetch documents in resumable batches, verify saved objects and export watchlists. The [filing review](docs/case-resolution.md) tracks the 23 previous warnings individually. The four-company sample still has two blocking filings. The [December 1–16 national audit](docs/december-sweep.md) covers 2,880 distinct filings and links the outstanding review queue.
 
-The [annual filing audit](docs/annual-sweep.md) covers the remaining 6,714 issuer rows. It includes individual retrieval failures, cross-checks against SEC Submissions and Companyfacts, and the full review list. The [follow-up](docs/annual-review.md) rechecks all 2,263 flagged rows and exports [270 candidates for screening](docs/annual-review-watchlist.csv).
+The [annual filing audit](docs/annual-sweep.md) covers the remaining 6,714 issuer rows. It includes individual retrieval failures, cross-checks against SEC Submissions and Companyfacts, and the full review list. The [latest review](docs/annual-followup.md) rechecks all 2,263 flagged rows, verifies joint filings by registrant and exports [395 screening candidates](docs/annual-followup-watchlist.csv). The [open queue](docs/annual-open.csv) links each unresolved case to its SEC evidence.
 
 ## Screen a watchlist in one command
 

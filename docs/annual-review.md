@@ -1,5 +1,7 @@
 # Annual review follow-up
 
+The [next review](annual-followup.md) rechecks every open case using additional SEC evidence. The results below preserve the earlier decisions used to select that evidence.
+
 We reprocessed **all 2,263 review rows** from the [annual audit](annual-sweep.md). The rows span 2,020 distinct accessions. Every accession now has an SEC filing detail. One gateway timeout cleared on retry. The five unavailable primary documents from the earlier sweep were outside this queue.
 
 | Result | Issuer rows | Accessions | Treatment |

@@ -14,6 +14,7 @@ use std::{
 struct Membership {
     sic: Option<String>,
     count: usize,
+    ids: BTreeSet<String>,
 }
 fn membership(detail: &Value, row: &Row, requested: &str) -> Result<Membership> {
     let period = row
@@ -72,11 +73,14 @@ fn membership(detail: &Value, row: &Row, requested: &str) -> Result<Membership> 
     Ok(Membership {
         sic,
         count: ids.len(),
+        ids: ids.into_iter().map(str::to_owned).collect(),
     })
 }
 struct Input<'a> {
+    statements: Option<&'a super::statements::Statements>,
     row: &'a Row,
     detail: Option<(String, String)>,
+    extra: Option<(String, String)>,
     sic: Option<String>,
 }
 fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Result<Value> {
@@ -119,9 +123,91 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     let sic = member.as_ref().and_then(|m| m.sic.as_deref());
     let joint = count.is_some_and(|n| n > 1);
     let abs = sic == Some("6189") && input.sic.as_deref() == sic;
-    if joint {
+    let mut evidence = Value::Null;
+    let mut quarterly = Value::Null;
+    let mut verified_joint = false;
+    let mut verified_submission = false;
+    if let (Some(m), Some((file, digest))) = (&member, &input.extra) {
+        let data = store.read(digest, MAX_PAYLOAD_BYTES)?;
+        let proof = if file.ends_with(".xml") {
+            match screener::dossier::ixbrl::instance::extracted(&data) {
+                Ok(xml) => super::attribution::corroborate(
+                    row,
+                    &m.ids,
+                    report.inline_xbrl.as_ref(),
+                    xml,
+                    store,
+                ),
+                Err(e) => Err(e.into()),
+            }
+        } else if file.ends_with(".sgml") {
+            flags.insert("submission exceeds size limit; header only".into());
+            super::supplement::header(row, &data)
+        } else {
+            super::supplement::submission(row, &bytes, &data)
+        };
+        match proof {
+            Ok(result) => {
+                verified_submission = m.count == 1
+                    && result.get("matched_primary").and_then(Value::as_bool) == Some(true);
+                verified_joint =
+                    joint && result.get("attributed").and_then(Value::as_bool) == Some(true);
+                if file.ends_with(".xml") {
+                    if result.get("cover_consistent").and_then(Value::as_bool) != Some(true) {
+                        flags.insert("SEC XML cover conflicts or incomplete".into());
+                    }
+                    if result.get("xml_identity").and_then(Value::as_bool) != Some(true) {
+                        flags.insert("SEC XML issuer mapping ambiguous".into());
+                    }
+                }
+                if verified_joint && let Some(statements) = input.statements {
+                    let scope = result
+                        .get("scoped_hash")
+                        .and_then(Value::as_str)
+                        .ok_or("missing scope")?;
+                    let scoped = serde_json::from_slice(&store.load(scope)?)?;
+                    if let Some(record) = statements.compare(row, &m.ids, file, &result, &scoped) {
+                        if record.get("identity") != Some(&json!(true))
+                            || record
+                                .get("disputed")
+                                .and_then(Value::as_array)
+                                .is_none_or(|v| !v.is_empty())
+                        {
+                            flags.insert("SEC quarterly data conflict".into());
+                        }
+                        quarterly = record;
+                    }
+                }
+                evidence = json!({"hash":digest,"document":file,"checks":result});
+            }
+            Err(err) => {
+                flags.insert("supporting document failed validation".into());
+                evidence = json!({"hash":digest,"document":file,"error":err.to_string()});
+            }
+        }
+    }
+    if joint && !verified_joint {
         flags.insert("joint filing requires issuer-specific fact attribution".into());
     }
+    let remaining: BTreeSet<_> = report
+        .issues
+        .iter()
+        .filter(|issue| {
+            if verified_submission
+                && issue.as_str() == "expected issuer CIK cannot be verified from document"
+            {
+                return false;
+            }
+            !verified_joint
+                || !matches!(
+                    issue.as_str(),
+                    "conflicting issuer CIKs in filing"
+                        | "cover CIK lacks a matching SEC context"
+                        | "inline issuer CIK mismatch"
+                )
+        })
+        .cloned()
+        .collect();
     if sic != input.sic.as_deref() && sic.is_some() {
         flags.insert("SEC industry codes differ".into());
     }
@@ -157,38 +243,61 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
     if !report.amendment && row.companyfacts_at_period_end == 0 {
         flags.insert("no period-end Companyfacts observations".into());
     }
+    // Companyfacts omits many dimensional subsidiary observations. Permit
+    // a separately labelled, scoped result only for a fully mapped subsidiary
+    // corroborated by the SEC quarterly tables. Never waive a disagreement.
+    let mut coverage_gaps = BTreeSet::new();
+    if verified_joint
+        && row.companyfacts_count == 0
+        && row.form == "10-K"
+        && quarterly.get("verified") == Some(&json!(true))
+        && quarterly
+            .get("coreg")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+    {
+        for gap in [
+            "no corroborating Companyfacts observations",
+            "no period-end Companyfacts observations",
+            "Inline facts but no matching Companyfacts observations",
+        ] {
+            if flags.remove(gap) {
+                coverage_gaps.insert(gap);
+            }
+        }
+    }
     let status = if member.is_none() {
         "unverified"
     } else if abs {
         "asset_backed"
-    } else if joint {
+    } else if joint && !verified_joint {
         "joint_review"
-    } else if report.issues.is_empty() && flags.is_empty() {
+    } else if remaining.is_empty() && flags.is_empty() {
         "resolved"
     } else {
         "review"
     };
     let equities = match (&report.inline_xbrl, &report.report_period_end) {
-        (Some(doc), Some(period)) if status == "resolved" && row.form == "10-K" => {
+        (Some(doc), Some(period)) if status == "resolved" && !joint && row.form == "10-K" => {
             super::watchlist::equities(doc, &row.cik, period)
         }
         _ => BTreeSet::new(),
     };
     let action = match status {
+        "resolved" if verified_joint => "use_scoped_facts_only",
         "resolved" => "ready_for_screen",
         "unverified" => "check_sec_detail",
         "asset_backed" => "separate_asset_backed_analysis",
         "joint_review" => "attribute_facts_by_registrant",
-        _ if report
-            .issues
+        _ if remaining
             .iter()
             .any(|s| s.contains("amendment flag") || s.contains("form type mismatch")) =>
         {
             "reconcile_amendment"
         }
-        _ if report.issues.iter().any(|s| s.contains("CIK")) => "verify_cover_identity",
-        _ if report.issues.iter().any(|s| s.contains("period")) => "verify_reporting_period",
-        _ if !report.issues.is_empty() => "inspect_primary",
+        _ if remaining.iter().any(|s| s.contains("CIK")) => "verify_cover_identity",
+        _ if remaining.iter().any(|s| s.contains("period")) => "verify_reporting_period",
+        _ if !remaining.is_empty() => "inspect_primary",
         _ => "reconcile_external_evidence",
     };
     let path = format!(
@@ -206,8 +315,14 @@ fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Resul
         "raw_hash":row.raw_hash,"previous_hash":row.parsed_hash,"parsed_hash":hash,
         "detail_hash":detail_hash,"detail_cik":source_cik,"filer_count":count,"sic":sic,
         "report_period":report.report_period_end,"item_count":report.items.len(),
-        "status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
+        "quarterly":quarterly,"companyfacts_gaps":coverage_gaps,"evidence":evidence,"remaining_issues":remaining,"status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
     )
+}
+pub(super) struct Output<'a> {
+    pub path: &'a Path,
+    pub watchlist: Option<&'a Path>,
+    pub prior: Option<&'a Path>,
+    pub statements: Option<(&'a Path, &'a str)>,
 }
 pub(super) fn run(
     details: &Connection,
@@ -215,9 +330,17 @@ pub(super) fn run(
     rows: &[Row],
     path: &Path,
     objects: &Path,
-    output: &Path,
-    watchlist: Option<&Path>,
+    output: Output<'_>,
 ) -> Result<()> {
+    let statements = output
+        .statements
+        .map(|(path, digest)| super::statements::Statements::load(path, digest, rows))
+        .transpose()?;
+    let required = output
+        .prior
+        .map(|p| super::supplement::selected(rows, p))
+        .transpose()?
+        .unwrap_or_default();
     let lock = File::open(path)?;
     lock.try_lock_shared()?;
     let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
@@ -231,18 +354,45 @@ pub(super) fn run(
             where j.cik=? and j.accession=? and j.form=? and j.filed=? and j.primary_doc=? and j.raw_hash=? and j.parsed_hash=? and j.state in ('review','parsed')",
             params![row.cik,row.accession,row.form,row.filed,row.primary,row.raw_hash,row.parsed_hash],|r|r.get(0))
             .map_err(|e|format!("archive mismatch for {} {}: {e}",row.cik,row.accession))?;
-        let detail = details
+        let detail: Option<(String, String)> = details
             .query_row(
                 "select cik,hash from details where accession=?",
                 [&row.accession],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        inputs.push(Input { row, detail, sic });
+        let extra = if let Some((cik, h)) = &detail {
+            let detail_json: Value = serde_json::from_slice(&store.load(h)?)?;
+            let name = super::supplement::filename(&detail_json, &row.accession)?;
+            let hash: Option<String> = details
+                .query_row(
+                    "select hash from supplements where accession=? and cik=? and doc=?",
+                    params![row.accession, cik, name],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            hash.map(|digest| (name, digest))
+        } else {
+            None
+        };
+        if extra.is_none() && required.contains(&row.accession) {
+            return Err(format!(
+                "missing required supplemental evidence for {}",
+                row.accession
+            )
+            .into());
+        }
+        inputs.push(Input {
+            statements: statements.as_ref(),
+            row,
+            detail,
+            sic,
+            extra,
+        });
     }
     let mut counts = BTreeMap::<String, usize>::new();
     let mut candidates = super::watchlist::Candidates::default();
-    let mut writer = BufWriter::new(File::create_new(output)?);
+    let mut writer = BufWriter::new(File::create_new(output.path)?);
     for group in inputs.chunks(90) {
         let results = std::thread::scope(|scope| -> Result<Vec<Value>> {
             let archive = &archive;
@@ -276,7 +426,11 @@ pub(super) fn run(
                 &input.row.cik,
                 &input.row.accession,
                 &input.row.form,
-                status,
+                if value.get("action").and_then(Value::as_str) == Some("use_scoped_facts_only") {
+                    "scoped"
+                } else {
+                    status
+                },
                 symbols,
             );
             let n = counts.entry(status.to_owned()).or_default();
@@ -290,16 +444,16 @@ pub(super) fn run(
     if counts.contains_key("unverified") {
         return Err("unverified filing details".into());
     }
-    if let Some(path) = watchlist {
+    if let Some(path) = output.watchlist {
         candidates.write(&db, path)?;
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
-    fn sample() -> (Row, Value) {
+    pub(crate) fn sample() -> (Row, Value) {
         let row = Row {
             cik: "0000000002".into(),
             accession: "0000000001-26-000001".into(),

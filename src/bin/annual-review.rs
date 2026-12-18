@@ -1,8 +1,14 @@
 //! Reconcile annual review rows against the SEC filing detail and archived primary.
+#[path = "annual_review/attribution.rs"]
+mod attribution;
 #[path = "us_archive/objects.rs"]
 mod objects;
 #[path = "annual_review/resolve.rs"]
 mod resolve;
+#[path = "annual_review/statements.rs"]
+mod statements;
+#[path = "annual_review/supplement.rs"]
+mod supplement;
 #[path = "annual_review/watchlist.rs"]
 mod watchlist;
 use clap::{Parser, Subcommand};
@@ -45,6 +51,15 @@ enum Command {
         /// Optional screener input with up to 25 candidate symbols per line.
         #[arg(long)]
         watchlist: Option<PathBuf>,
+        /// Require a cached supplement for every unresolved accession in this prior review.
+        #[arg(long)]
+        require_supplement: Option<PathBuf>,
+        /// SEC Financial Statement Data Sets quarterly ZIP for co-registrants.
+        #[arg(long, requires = "statements_sha256")]
+        statements: Option<PathBuf>,
+        /// Expected SHA-256 of the original quarterly ZIP.
+        #[arg(long, requires = "statements")]
+        statements_sha256: Option<String>,
     },
     /// Fetch one EDGAR filing detail per accession. Successful downloads are reused.
     Fetch {
@@ -52,6 +67,9 @@ enum Command {
         policy: PathBuf,
         #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=6))]
         workers: u8,
+        /// Fetch supporting filings for unresolved rows in a prior decision file.
+        #[arg(long)]
+        supplement: Option<PathBuf>,
     },
 }
 #[derive(Deserialize)]
@@ -117,22 +135,42 @@ fn fetch(
     rows: &[Row],
     provider: SecDocumentFetcher,
     workers: u8,
+    prior: Option<&Path>,
 ) -> Result<()> {
     let mut selected = BTreeMap::new();
     for row in rows {
         selected.entry(&row.accession).or_insert(&row.cik);
     }
     let mut queue = Vec::new();
+    let filter = prior
+        .map(|path| supplement::selected(rows, path))
+        .transpose()?;
     for (acc, cik) in selected {
-        let existing: Option<String> = db
-            .query_row("select hash from details where accession=?", [acc], |r| {
+        let (source, name) = if let Some(set) = &filter {
+            if !set.contains(acc) {
+                continue;
+            }
+            supplement::source(&db, store, acc)?
+        } else {
+            (cik.clone(), format!("{acc}-index.json"))
+        };
+        let existing: Option<String> = if prior.is_some() {
+            db.query_row(
+                "select hash from supplements where accession=? and doc=? and cik=?",
+                params![acc, name, source],
+                |r| r.get(0),
+            )
+            .optional()?
+        } else {
+            db.query_row("select hash from details where accession=?", [acc], |r| {
                 r.get(0)
             })
-            .optional()?;
+            .optional()?
+        };
         if let Some(hash) = existing {
             store.load(&hash)?;
         } else {
-            queue.push((acc, cik));
+            queue.push((acc, source, name));
         }
     }
     eprintln!("{} rows, {} uncached accessions", rows.len(), queue.len());
@@ -150,16 +188,16 @@ fn fetch(
                     let mut run = || -> Result<usize> {
                         let mut failures = 0_usize;
                         while !stop.load(Ordering::Acquire) {
-                            let Some((acc, cik)) = queue.lock().map_err(|_| "queue lock")?.next()
+                            let Some((acc, cik, name)) = queue.lock().map_err(|_| "queue lock")?.next()
                             else {
                                 break;
                             };
                             #[cfg(target_os = "linux")]
                             store.check_space(1024)?;
                             let data = match client.document(
-                                cik,
+                                &cik,
                                 acc,
-                                &format!("{acc}-index.json"),
+                                &name,
                                 false,
                             ) {
                                 Ok(data) => data,
@@ -170,22 +208,25 @@ fn fetch(
                                 }
                                 Err(e) => return Err(e.into()),
                             };
-                            let valid = serde_json::from_slice::<serde_json::Value>(&data)
-                                .is_ok_and(|v| {
-                                    v.pointer("/filingInfo/accno")
-                                        .and_then(serde_json::Value::as_str)
-                                        == Some(acc.as_str())
-                                });
+                            let valid = if prior.is_some() {
+                                supplement::valid_response(&name, acc, &data)
+                            } else {
+                                serde_json::from_slice::<serde_json::Value>(&data)
+                                    .is_ok_and(|v| v.pointer("/filingInfo/accno")
+                                        .and_then(serde_json::Value::as_str) == Some(acc.as_str()))
+                            };
                             if !valid {
-                                eprintln!("{cik} {acc} invalid filing detail");
+                                eprintln!("{cik} {acc} invalid response for {name}");
                                 failures = failures.saturating_add(1);
                                 continue;
                             }
                             let hash = store.put(&data)?;
-                            db.lock().map_err(|_| "detail lock")?.execute(
-                                "insert into details(accession,cik,hash) values(?,?,?)",
-                                params![acc, cik, hash],
-                            )?;
+                            let db = db.lock().map_err(|_| "detail lock")?;
+                            if prior.is_some() {
+                                db.execute("insert into supplements(accession,cik,doc,hash) values(?,?,?,?)",params![acc,cik, name,hash])?;
+                            } else {
+                                db.execute("insert into details(accession,cik,hash) values(?,?,?)",params![acc,cik,hash])?;
+                            }
                             println!("{cik} {acc} {hash}");
                         }
                         Ok(failures)
@@ -222,6 +263,7 @@ fn main() -> Result<()> {
     lock.try_lock()?;
     let db = Connection::open(path)?;
     db.execute_batch("create table if not exists details(accession text primary key,cik text not null,hash text not null)")?;
+    db.execute_batch("create table if not exists supplements(accession text,cik text,doc text,hash text not null,primary key(accession,cik,doc))")?;
     let store = Objects {
         dir: &args.cache,
         gzip: true,
@@ -232,21 +274,33 @@ fn main() -> Result<()> {
             objects,
             output,
             watchlist,
+            require_supplement,
+            statements,
+            statements_sha256,
         } => resolve::run(
             &db,
             &store,
             &rows,
             &archive,
             &objects,
-            &output,
-            watchlist.as_deref(),
+            resolve::Output {
+                path: &output,
+                watchlist: watchlist.as_deref(),
+                prior: require_supplement.as_deref(),
+                statements: statements.as_deref().zip(statements_sha256.as_deref()),
+            },
         ),
-        Command::Fetch { policy, workers } => fetch(
+        Command::Fetch {
+            policy,
+            workers,
+            supplement,
+        } => fetch(
             db,
             &store,
             &rows,
             SecDocumentFetcher::archive(&screener::policy::load(&policy)?.0),
             workers,
+            supplement.as_deref(),
         ),
     }
 }

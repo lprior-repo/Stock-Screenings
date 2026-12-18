@@ -167,7 +167,7 @@ enum Leaf {
 struct FactMeta {
     index: usize,
     kind: FactKind,
-    format: Option<String>,
+    format: Option<NumberFormat>,
     scale: Option<String>,
     negative: bool,
     nil: bool,
@@ -360,6 +360,44 @@ impl Parser {
         Ok(Flow::Continue)
     }
 
+    fn namespace(&self, e: &BytesStart<'_>, prefix: &[u8]) -> Result<Option<String>> {
+        let key = [b"xmlns:".as_slice(), prefix].concat();
+        Ok(attr_value(e, self.decoder, &key)?.or_else(|| {
+            self.stack
+                .iter()
+                .rev()
+                .flat_map(|el| el.declarations.iter())
+                .find(|(name, _)| name == &key)
+                .map(|(_, ns)| ns.clone())
+        }))
+    }
+
+    fn is_nil(&self, e: &BytesStart<'_>) -> Result<bool> {
+        if !e.windows(4).any(|v| v == b":nil") {
+            return Ok(false);
+        }
+        let mut nil = None;
+        for attr in e.attributes() {
+            let attr = attr.map_err(|err| Error::Invalid(format!("bad attribute: {err}")))?;
+            let Some(prefix) = attr.key.as_ref().strip_suffix(b":nil") else {
+                continue;
+            };
+            let namespace = self.namespace(e, prefix)?;
+            if nil.is_some()
+                || !(namespace.as_deref() == Some("http://www.w3.org/2001/XMLSchema-instance")
+                    || (prefix == b"xsi" && namespace.is_none()))
+            {
+                return Err(Error::Invalid("ambiguous nil attribute".into()));
+            }
+            nil = match attr.value.as_ref() {
+                b"0" | b"false" => Some(false),
+                b"1" | b"true" => Some(true),
+                _ => return Err(Error::Invalid("invalid XBRL nil flag".into())),
+            };
+        }
+        Ok(nil.unwrap_or(false))
+    }
+
     /// Decides what an opened element means. `Ok(None)` means a bound was hit.
     fn classify(&mut self, e: &BytesStart<'_>) -> Result<Option<(Kind, Option<Collector>)>> {
         let decoder = self.decoder;
@@ -383,17 +421,8 @@ impl Parser {
                     | b"endDate"
                     | b"forever"
             ) {
-            let key = [b"xmlns:".as_slice(), prefix.as_ref()].concat();
-            let declared = attr_value(e, decoder, &key)?;
-            let namespace = declared.as_deref().or_else(|| {
-                self.stack
-                    .iter()
-                    .rev()
-                    .flat_map(|el| el.declarations.iter())
-                    .find(|(name, _)| name == &key)
-                    .map(|(_, ns)| ns.as_str())
-            });
-            namespace == Some("http://www.xbrl.org/2003/instance")
+            self.namespace(e, prefix.as_ref())?.as_deref()
+                == Some("http://www.xbrl.org/2003/instance")
         } else {
             false
         };
@@ -503,11 +532,7 @@ impl Parser {
                 let Some(concept) = attr_value(e, decoder, b"name")? else {
                     return plain(Kind::Other);
                 };
-                let nil = match attr_value(e, decoder, b"xsi:nil")?.as_deref() {
-                    None | Some("0" | "false") => false,
-                    Some("1" | "true") => true,
-                    _ => return Err(Error::Invalid("invalid XBRL nil flag".into())),
-                };
+                let nil = self.is_nil(e)?;
                 let negative = match attr_value(e, decoder, b"sign")?.as_deref() {
                     None | Some("") => false,
                     Some("-") => true,
@@ -521,29 +546,48 @@ impl Parser {
                 {
                     self.date_refs.push((index, id));
                 }
-                let format = attr_value(e, decoder, b"format")?;
+                let mut format = attr_value(e, decoder, b"format")?;
                 let mut boolean_transform = None;
-                if concept == "dei:AmendmentFlag"
+                let mut registry_rule = None;
+                if (concept == "dei:AmendmentFlag"
+                    || (kind == FactKind::NonFraction
+                        && format.as_deref().is_some_and(|v| {
+                            v.ends_with(":fixed-zero") || v.ends_with(":numwordsen")
+                        })))
                     && let Some(qname) = format.as_deref()
                 {
                     let namespace = if let Some((prefix, _)) = qname.split_once(':') {
-                        let key = format!("xmlns:{prefix}");
-                        attr_value(e, decoder, key.as_bytes())?.or_else(|| {
-                            self.stack
-                                .iter()
-                                .rev()
-                                .flat_map(|el| el.declarations.iter())
-                                .find(|(name, _)| name == key.as_bytes())
-                                .map(|(_, ns)| ns.clone())
-                        })
+                        self.namespace(e, prefix.as_bytes())?
                     } else {
                         None
                     };
-                    boolean_transform = Some(BooleanTransform {
-                        format: qname.to_owned(),
-                        namespace,
-                        value: None,
-                    });
+                    if kind == FactKind::NonFraction {
+                        // Only expand transforms under the declared registry. Preserve
+                        // the original text, including qualitative fixed-zero labels.
+                        if let Some((_, rule)) = qname.split_once(':') {
+                            match (namespace.as_deref(), rule) {
+                                (
+                                    Some(
+                                        "http://www.xbrl.org/inlineXBRL/transformation/2020-02-12"
+                                        | "http://www.xbrl.org/inlineXBRL/transformation/2022-02-16",
+                                    ),
+                                    "fixed-zero",
+                                ) => registry_rule = Some(NumberFormat::FixedZero),
+                                (
+                                    Some("http://www.sec.gov/inlineXBRL/transformation/2015-08-31"),
+                                    "numwordsen",
+                                ) => registry_rule = Some(NumberFormat::Words),
+                                (Some(_), _) => format = Some("invalid".into()),
+                                _ => {}
+                            }
+                        }
+                    } else {
+                        boolean_transform = Some(BooleanTransform {
+                            format: qname.to_owned(),
+                            namespace,
+                            value: None,
+                        });
+                    }
                 }
                 self.doc.facts.push(IxbrlFact {
                     boolean_transform,
@@ -559,7 +603,7 @@ impl Parser {
                 let meta = FactMeta {
                     index,
                     kind,
-                    format,
+                    format: registry_rule.or_else(|| number_format(format.as_deref())),
                     scale: attr_value(e, decoder, b"scale")?,
                     negative,
                     nil,
@@ -650,11 +694,12 @@ impl Parser {
                 }
             }
             Leaf::Measure => {
-                let measure = if self.default_instance_ns && value.trim() == "shares" {
-                    "xbrli:shares".to_string()
-                } else {
-                    value.trim().to_owned()
-                };
+                let measure =
+                    if self.default_instance_ns && matches!(value.trim(), "shares" | "pure") {
+                        format!("xbrli:{}", value.trim())
+                    } else {
+                        value.trim().to_owned()
+                    };
                 if let Some(unit) = self.unit.as_mut() {
                     if measure.is_empty() {
                         return;
@@ -728,12 +773,9 @@ impl Parser {
         let amount = if meta.nil || meta.kind == FactKind::NonNumeric || overflow {
             None
         } else {
-            parse_amount(
-                &rendered,
-                meta.format.as_deref(),
-                meta.scale.as_deref(),
-                meta.negative,
-            )
+            meta.format.and_then(|format| {
+                transformed_amount(&rendered, format, meta.scale.as_deref(), meta.negative)
+            })
         };
         if let Some(fact) = self.doc.facts.get_mut(meta.index) {
             if !meta.nil
@@ -859,6 +901,8 @@ enum NumberFormat {
     ZeroDash,
     /// `ixt-sec:numwordsen`: `no`, `none` or `nil` for zero.
     NumWordsEn,
+    FixedZero,
+    Words,
 }
 
 fn number_format(format: Option<&str>) -> Option<NumberFormat> {
@@ -929,14 +973,64 @@ fn displayed_decimal(text: &str, point: char, thousands: char) -> Option<Decimal
 }
 
 /// Parses a displayed numeric value. Unknown formats yield `None` rather than a guess.
+#[cfg(test)]
 fn parse_amount(
     rendered: &str,
     format: Option<&str>,
     scale: Option<&str>,
     negative: bool,
 ) -> Option<Decimal> {
-    let value = match number_format(format)? {
-        NumberFormat::ZeroDash => match rendered.trim() {
+    transformed_amount(rendered, number_format(format)?, scale, negative)
+}
+
+fn transformed_amount(
+    rendered: &str,
+    format: NumberFormat,
+    scale: Option<&str>,
+    negative: bool,
+) -> Option<Decimal> {
+    let value = match format {
+        NumberFormat::FixedZero
+            if matches!(
+                rendered.trim().to_ascii_lowercase().as_str(),
+                "" | "no" | "none" | "not" | "nil" | "zero" | "immaterial" | "nominal"
+            ) =>
+        {
+            Decimal::ZERO
+        }
+        NumberFormat::Words => {
+            let word = rendered.trim().to_ascii_lowercase();
+            let n = match word.as_str() {
+                "no" | "none" | "nil" => 0,
+                _ => [
+                    "zero",
+                    "one",
+                    "two",
+                    "three",
+                    "four",
+                    "five",
+                    "six",
+                    "seven",
+                    "eight",
+                    "nine",
+                    "ten",
+                    "eleven",
+                    "twelve",
+                    "thirteen",
+                    "fourteen",
+                    "fifteen",
+                    "sixteen",
+                    "seventeen",
+                    "eighteen",
+                    "nineteen",
+                    "twenty",
+                ]
+                .iter()
+                .position(|v| *v == word)?,
+            };
+            Decimal::from(u32::try_from(n).ok()?)
+        }
+        NumberFormat::ZeroDash | NumberFormat::FixedZero => match rendered.trim() {
             "-" | "–" | "—" | "−" | "‒" | "‐" | "‑" | "0" => Decimal::ZERO,
             _ => return None,
         },
@@ -1107,6 +1201,31 @@ mod tests {
             fact(&doc, "us-gaap:Rev").and_then(|f| f.amount),
             dec("1234567.89")
         );
+    }
+
+    #[test]
+    fn nil_alias_uses_the_nearest_schema_instance_binding() {
+        let good = r#"<div xmlns:xs="http://www.w3.org/2001/XMLSchema-instance"><ix:nonFraction name="a:N" xs:nil="true">42</ix:nonFraction></div>"#;
+        assert!(fact(&ok(good), "a:N").is_some_and(|f| f.nil && f.amount.is_none()));
+        assert!(parse(&good.replace("xs:nil=", r#"xmlns:xs="urn:other" xs:nil="#)).is_err());
+        assert!(parse(&good.replace("xs:nil=", r#"xsi:nil="false" xs:nil="#)).is_err());
+    }
+
+    #[test]
+    fn registered_words_and_fixed_zero_are_namespace_scoped() {
+        let doc = ok(&format!(
+            r#"<div xmlns:ixt="http://www.xbrl.org/inlineXBRL/transformation/2022-02-16" xmlns:ixt-sec="http://www.sec.gov/inlineXBRL/transformation/2015-08-31">{}{}{}<div xmlns:ixt-sec="urn:other">{}</div>{}</div>"#,
+            num("a:Count", "ixt-sec:numwordsen", "1", "", "three"),
+            num("a:Zero", "ixt:fixed-zero", "6", "", "no"),
+            num("a:Unsupported", "ixt-sec:numwordsen", "0", "", "a few"),
+            num("a:Rebound", "ixt-sec:numwordsen", "0", "", "three"),
+            num("a:Contradiction", "ixt:fixed-zero", "0", "", "123")
+        ));
+        assert_eq!(fact(&doc, "a:Count").and_then(|v| v.amount), dec("30"));
+        assert_eq!(fact(&doc, "a:Zero").and_then(|v| v.amount), dec("0"));
+        for name in ["a:Unsupported", "a:Rebound", "a:Contradiction"] {
+            assert!(fact(&doc, name).is_some_and(|v| v.amount.is_none()));
+        }
     }
 
     #[test]

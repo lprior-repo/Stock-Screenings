@@ -1,5 +1,6 @@
 //! Full-text 10-K / 8-K review. All offsets refer to the exported lines,
 //! never to raw EDGAR bytes. Repeated headings remain visible for review.
+mod annual;
 use super::{ixbrl::parse_ixbrl, sections::render_document, types::IxbrlDocument};
 use crate::{
     error::{Error, Result},
@@ -44,10 +45,19 @@ pub struct Item {
     pub end_line_inclusive: usize,
     pub body_sha256: String,
     pub occurrences: Vec<usize>,
-    /// Short earlier Item 8 pointers to the selected financial statements.
+    /// One-based source lines of an earlier Item 8 pointer or a shared Part III notice.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub reference_lines: Vec<usize>,
+    /// Independently hashed Item 15 appendices outside the main section.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub subsections: Vec<Subsection>,
     pub incorporated_by_reference: bool,
+}
+#[derive(Serialize)]
+pub struct Subsection {
+    pub heading_line: usize,
+    pub end_line_inclusive: usize,
+    pub body_sha256: String,
 }
 #[derive(Serialize)]
 pub struct Attachment {
@@ -470,7 +480,31 @@ fn toc_page(line: &str) -> bool {
         .is_some_and(|(_, v)| page_number(v))
 }
 
-fn annual_subheadings(lines: &[String], cuts: &mut Vec<(usize, Vec<String>)>) {
+fn annual_subheadings(
+    lines: &[String],
+    cuts: &mut Vec<(usize, Vec<String>)>,
+    pattern: &regex::Regex,
+) {
+    let mut previous_title = None;
+    let mut page_heads = BTreeMap::<String, usize>::new();
+    let at_page = |i: usize| {
+        lines.get(..i).is_some_and(|before| {
+            before
+                .iter()
+                .rev()
+                .take(3)
+                .any(|s| s.eq_ignore_ascii_case("table of contents"))
+        })
+    };
+    for (i, labels) in cuts.iter() {
+        if labels.len() == 1
+            && at_page(*i)
+            && let Some(line) = lines.get(*i)
+        {
+            let count = page_heads.entry(line.to_ascii_lowercase()).or_default();
+            *count = count.saturating_add(1);
+        }
+    }
     let mut last = String::new();
     cuts.retain(|(idx, codes)| {
         let Some(line) = lines.get(*idx) else {
@@ -480,6 +514,27 @@ fn annual_subheadings(lines: &[String], cuts: &mut Vec<(usize, Vec<String>)>) {
             last.clear();
             return true;
         };
+        let current = annual::continuation_title(line, lines.get(idx.saturating_add(1)), pattern);
+        if label == &last
+            && let Some((ref key, true)) = current
+            && Some(key) == previous_title.as_ref()
+        {
+            return false;
+        }
+        // Recurring navigation headers must appear at three page breaks
+        // and match the immediately active section title.
+        if label == &last
+            && at_page(*idx)
+            && current
+                .as_ref()
+                .is_some_and(|(key, _)| Some(key) == previous_title.as_ref())
+            && page_heads
+                .get(&line.to_ascii_lowercase())
+                .is_some_and(|n| *n >= 3)
+        {
+            return false;
+        }
+        previous_title = current.map(|v| v.0);
         let lower = line.to_ascii_lowercase();
         let rest = lower
             .trim_start_matches([' ', '|'])
@@ -494,7 +549,7 @@ fn annual_subheadings(lines: &[String], cuts: &mut Vec<(usize, Vec<String>)>) {
                 .is_some_and(|s| {
                     ["(a)", "(b)", "(c)", "(d)"]
                         .iter()
-                        .any(|p| s.trim_start().starts_with(p))
+                        .any(|p| s.trim_start_matches([' ', '.']).starts_with(p))
                 })
         {
             return false;
@@ -522,12 +577,22 @@ fn statement_pointer(lines: &[String]) -> bool {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase();
+    let text = text
+        .strip_suffix(" see also index to financial statements below.")
+        .unwrap_or(&text);
     let points_to = [
         "page f-",
         "pages f-",
         "following item 15",
         "following item 16",
         "see the index to financial statements",
+        "index to consolidated financial statements",
+        "in a separate section of this report following part iv",
+        "following the signature page",
+        "set forth on pages ",
+        "listed in the index appearing under item 15(a)(1)",
+        "contained in part iv, item 15 of this form 10-k",
+        "set forth immediately following the signature pages",
         "beginning on page",
         "commencing on page",
         "begin on page",
@@ -537,10 +602,11 @@ fn statement_pointer(lines: &[String]) -> bool {
     .any(|s| text.contains(s));
     let label = text.contains("financial statements")
         || text.starts_with("see pages ")
+        || text.starts_with("the information required by this item")
         || text.starts_with("the information called for by item 8")
         || text.starts_with("this information appears following");
     // Avoid swallowing an additional disclosure alongside the reference.
-    points_to
+    (points_to
         && label
         && !text.contains(['$', '%', '|', ';'])
         && !text.trim_end_matches('.').contains(". ")
@@ -556,7 +622,8 @@ fn statement_pointer(lines: &[String]) -> bool {
             "non-reliance",
         ]
         .iter()
-        .any(|s| text.contains(s))
+        .any(|s| text.contains(s)))
+        || text == "the response to this item is submitted as a separate section of this report."
 }
 
 fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Result<Vec<Item>> {
@@ -573,6 +640,7 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     let business_properties =
         regex::Regex::new(r"(?i)^[\s|]*items?\s+1\.?\s*(?:and|&)\s*(?:item\s+)?2\b")
             .map_err(|e| Error::Invalid(e.to_string()))?;
+    let variant_pattern = annual.then(annual::variants).transpose()?;
     let mut cuts = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         let combined;
@@ -585,9 +653,18 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             line.as_str()
         };
         let mut labels = Vec::new();
-        if annual && business_properties.is_match(text) {
+        if annual
+            && (business_properties.is_match(text)
+                || text
+                    .trim_end_matches('.')
+                    .eq_ignore_ascii_case("Item 1. Business and Item 2. Properties"))
+        {
             labels.extend(["1".to_string(), "2".to_string()]);
-        } else if let Some(label) = heading(text, annual, &pattern) {
+        } else if let Some(label) = variant_pattern
+            .as_ref()
+            .and_then(|p| annual::variant(text, lines.get(idx.saturating_add(1)), p))
+            .or_else(|| heading(text, annual, &pattern))
+        {
             labels.push(label);
             if !annual
                 && let Some(mut rest) = pattern
@@ -614,6 +691,12 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                 }
             }
         }
+        if annual
+            && !labels.is_empty()
+            && annual::citation(text, idx.checked_sub(1).and_then(|i| lines.get(i)))
+        {
+            continue;
+        }
         if !labels.is_empty()
             || (line.len() < 24
                 && matches!(
@@ -627,9 +710,9 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             cuts.push((idx, labels));
         }
     }
-    if annual {
+    if let Some(variants) = &variant_pattern {
         remove_running_heads(lines, &mut cuts, &pattern);
-        annual_subheadings(lines, &mut cuts);
+        annual_subheadings(lines, &mut cuts, variants);
     }
     let mut candidates = BTreeMap::<String, Vec<(usize, usize, Option<usize>)>>::new();
     for (i, (start, codes)) in cuts.iter().enumerate() {
@@ -644,12 +727,53 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
         };
         let toc = annual
             && lines.get(*start).is_some_and(|title| {
-                toc_page(title)
-                    || (title.len() <= 12 && body.iter().take(2).any(|l| page_number(l)))
+                let split_title = title.trim_end_matches(['|', ' ', '—', '–', '-']).len() <= 12
+                    || (title.len() <= 17 && codes.len() == 2);
+                if *start < 400
+                    && codes.iter().any(|c| c == "16")
+                    && title
+                        .trim_end_matches([' ', '.', '|'])
+                        .eq_ignore_ascii_case("item 16")
+                    && lines
+                        .get(start.saturating_add(1))
+                        .is_some_and(|s| s.eq_ignore_ascii_case("signatures"))
+                    && lines
+                        .get(start.saturating_add(2))
+                        .is_some_and(|s| page_number(s))
+                    && start
+                        .checked_sub(1)
+                        .and_then(|i| lines.get(i))
+                        .is_some_and(|s| page_number(s))
+                {
+                    return true;
+                }
+                if toc_page(title) {
+                    return true;
+                }
+                // A legitimate split Item 8 can end a page, immediately
+                // before the audit report on the next page.
+                if split_title
+                    && codes.iter().any(|c| c == "8")
+                    && body.get(1).is_some_and(|l| page_number(l))
+                    && annual::starts_statements(body)
+                {
+                    return false;
+                }
+                (split_title && body.iter().take(2).any(|l| page_number(l)))
                     || (*start < 400
                         && codes.iter().any(repeated_later)
-                        && (body.first().is_some_and(|l| page_number(l))
-                            || (title.len() <= 15 && body.iter().take(3).any(|l| toc_page(l)))
+                        && (body.first().is_some_and(|l| annual::contents_number(l))
+                            || title
+                                .trim_end_matches([' ', '|'])
+                                .rsplit_once('|')
+                                .is_some_and(|(_, n)| annual::contents_number(n))
+                            || (split_title
+                                && annual::title_only_index(lines, *start, body, &pattern))
+                            || (split_title
+                                && body
+                                    .iter()
+                                    .take(3)
+                                    .any(|l| toc_page(l) || annual::contents_number(l)))
                             || (body.get(2).is_some_and(|l| page_number(l))
                                 && body.iter().take(2).all(|l| l.len() < 140))))
             });
@@ -668,7 +792,20 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     }
     let mut out = Vec::new();
     for (code, entries) in candidates {
-        let Some(&(start, end, Some(size))) = entries.iter().max_by_key(|v| v.2) else {
+        let mut selected = entries.iter().max_by_key(|v| v.2);
+        let mut subsections = Vec::new();
+        if annual && code == "15" {
+            let mut substantive = entries.iter().filter(|e| e.2.is_some_and(|n| n >= 40));
+            if let (Some(parent), Some(child), None) =
+                (substantive.next(), substantive.next(), substantive.next())
+                && let Some(appendix) =
+                    annual::appendix(lines, (parent.0, parent.1), (child.0, child.1))
+            {
+                selected = Some(parent);
+                subsections.push(appendix);
+            }
+        }
+        let Some(&(start, end, Some(size))) = selected else {
             continue;
         };
         let title = lines
@@ -685,9 +822,18 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             .count();
         if annual && code == "8" && competing > 1 && size > 5000 {
             let lower = body.to_ascii_lowercase();
-            if lower.contains("independent registered public accounting firm")
-                && lower.contains("balance sheets")
+            if lower.contains("balance sheets")
                 && lower.contains("cash flows")
+                && (lower.contains("independent registered public accounting firm")
+                    || (lower.contains("notes to consolidated financial statements")
+                        && lower.contains("statements of operations")
+                        && lines.get(..start).is_some_and(|prior| {
+                            prior.iter().rev().take(100).any(|v| {
+                                v.len() < 160
+                                    && v.to_ascii_lowercase()
+                                        .contains("independent registered public accounting firm")
+                            })
+                        })))
             {
                 for &(first, after, score) in &entries {
                     if first < start
@@ -701,10 +847,37 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
                 }
             }
         }
-        if competing.saturating_sub(reference_lines.len()) > 1 {
+        if competing
+            .saturating_sub(reference_lines.len())
+            .saturating_sub(subsections.len())
+            > 1
+        {
             issues.insert(format!("Item {code} has multiple substantive candidates"));
         }
+        let shared = if annual {
+            annual::shared_notice(lines, start, &code, &pattern)
+        } else {
+            None
+        };
+        if let Some((line, _)) = shared {
+            reference_lines.push(line);
+        }
         if size == 0
+            && shared.is_none()
+            && !(annual
+                && [
+                    "not required for smaller reporting companies",
+                    "[not required]",
+                    "no matters require disclosure",
+                    ": n/a",
+                ]
+                .iter()
+                .any(|v| {
+                    title
+                        .to_ascii_lowercase()
+                        .trim_end_matches('.')
+                        .ends_with(v)
+                }))
             && !["none", "reserved", "not applicable"]
                 .iter()
                 .any(|t| title.to_ascii_lowercase().contains(t))
@@ -723,10 +896,12 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             end_line_inclusive: end,
             body_sha256: sha256(body.as_bytes()),
             reference_lines,
+            subsections,
             occurrences: entries.iter().map(|v| v.0.saturating_add(1)).collect(),
-            incorporated_by_reference: body
-                .to_ascii_lowercase()
-                .contains("incorporated by reference"),
+            incorporated_by_reference: shared.is_some_and(|(_, proxy)| proxy)
+                || body
+                    .to_ascii_lowercase()
+                    .contains("incorporated by reference"),
         });
     }
     out.sort_by_key(|s| s.heading_line);
@@ -735,11 +910,34 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
 
 // Only interpret dates whose order is explicit or follows a supported US cover format.
 fn report_date(text: &str) -> Option<String> {
-    let date = text
+    let mut date = text
         .replace(',', ", ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
+    // Only repair a fused month/day or a grammatically valid English ordinal.
+    // The normal calendar parser still verifies the month, day and year.
+    if let Some((left, year)) = date.split_once(", ")
+        && let Some(start) = left.find(|c: char| c.is_ascii_digit())
+        && let Some(month) = left.get(..start).map(str::trim_end)
+        && !month.is_empty()
+        && month.bytes().all(|b| b.is_ascii_alphabetic())
+        && let Some(token) = left.get(start..)
+    {
+        let digits = token.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        let day = digits.parse::<u8>().ok()?;
+        let suffix = token.strip_prefix(digits)?;
+        let expected = match day {
+            1 | 21 | 31 => "st",
+            2 | 22 => "nd",
+            3 | 23 => "rd",
+            _ => "th",
+        };
+        if !suffix.is_empty() && !suffix.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+        date = format!("{month} {digits}, {year}");
+    }
     [
         "[year]-[month]-[day]",
         "[year][month][day]",
@@ -1145,6 +1343,22 @@ pub fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn month_and_ordinal_must_be_unambiguous() {
+        for text in ["December 31st, 2025", "DECEMBER31, 2025"] {
+            assert_eq!(report_date(text).as_deref(), Some("2025-12-31"));
+        }
+        for text in [
+            "December 11st, 2025",
+            "December 31th, 2025",
+            "February29, 2025",
+            "December 3 1, 2025",
+            "Dec 31st, 2025 or 2026",
+        ] {
+            assert!(report_date(text).is_none());
+        }
+    }
+
     #[test]
     fn legacy_cover_requires_one_valid_date() {
         let mut lines = vec![
