@@ -1,5 +1,7 @@
 # Annual filing audit
 
+The [follow-up review](annual-review.md) reprocessed the 2,263 flagged rows. The totals below preserve the original audit.
+
 **All 6,714 previously pending issuer and accession pairs were attempted.** They represent 6,457 distinct accessions and 6,087 registrants. The archive retained primary documents for 6,709 rows. Five primary URLs returned HTTP 404. Nothing in this batch remains pending.
 
 These are the remaining 10-K, 10-K/A, 10-KT and 10-KT/A records from the December 17, 2025 through December 16, 2026 SEC snapshot. The selected filing dates run from December 17, 2025 through July 31, 2026. The 644 earlier annual jobs, including the earlier 404 for `0070000381-26-700013`, are outside these totals. A joint filing can represent several issuers.

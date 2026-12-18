@@ -1,0 +1,355 @@
+//! Preserve the original hashes and all disclosure conflicts. An EDGAR
+//! registration proves filing membership, never ownership of every fact.
+use super::{Connection, File, Objects, OptionalExtension, Path, Result, Row, params};
+use screener::{
+    dossier::filing,
+    model::{MAX_PAYLOAD_BYTES, validate_date},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io::{BufWriter, Write},
+};
+
+struct Membership {
+    sic: Option<String>,
+    count: usize,
+}
+fn membership(detail: &Value, row: &Row, requested: &str) -> Result<Membership> {
+    let period = row
+        .indexed_period
+        .as_deref()
+        .ok_or("missing indexed period")?;
+    validate_date(period)?;
+    let matches =
+        |path: &str, expected: &str| detail.pointer(path).and_then(Value::as_str) == Some(expected);
+    if !matches("/filingInfo/accno", &row.accession)
+        || !matches("/filingInfo/type", &row.form)
+        || !matches("/filingInfo/filing-date", &row.filed)
+        || !matches("/filingInfo/period", period)
+        || !matches("/filingInfo/withdrawn-flag", "N")
+        || !matches("/filingDocs/format-files/files/0/doc", &row.primary)
+        || !matches("/filingDocs/format-files/files/0/type", &row.form)
+        || detail
+            .pointer("/filingDocs/format-files/files/0/seq")
+            .and_then(Value::as_u64)
+            != Some(1)
+    {
+        return Err("SEC filing metadata or primary differs".into());
+    }
+    let filers = detail
+        .pointer("/filersInfo/filers")
+        .and_then(Value::as_array)
+        .ok_or("missing SEC filer list")?;
+    if detail.pointer("/filersInfo/count").and_then(Value::as_u64)
+        != Some(u64::try_from(filers.len())?)
+    {
+        return Err("SEC filer count differs".into());
+    }
+    let mut ids = BTreeSet::new();
+    let mut sic = None;
+    for f in filers {
+        let id = f
+            .get("cik")
+            .and_then(Value::as_str)
+            .ok_or("missing filer CIK")?;
+        if id.len() != 10 || !id.bytes().all(|v| v.is_ascii_digit()) || !ids.insert(id) {
+            return Err("invalid or duplicate SEC filer".into());
+        }
+        if id == row.cik {
+            if f.get("form-type").and_then(Value::as_str) != Some(&row.form) {
+                return Err("SEC filer form differs".into());
+            }
+            sic = f
+                .get("assigned-sic")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+        }
+    }
+    if !ids.contains(row.cik.as_str()) || !ids.contains(requested) {
+        return Err("unlisted SEC filer".into());
+    }
+    Ok(Membership {
+        sic,
+        count: ids.len(),
+    })
+}
+struct Input<'a> {
+    row: &'a Row,
+    detail: Option<(String, String)>,
+    sic: Option<String>,
+}
+fn check(input: &Input<'_>, archive: &Objects<'_>, store: &Objects<'_>) -> Result<Value> {
+    let row = input.row;
+    #[cfg(target_os = "linux")]
+    store.check_space(1024)?;
+    let bytes = archive.read(&row.raw_hash, MAX_PAYLOAD_BYTES)?;
+    let original: Value = serde_json::from_slice(&archive.load(&row.parsed_hash)?)?;
+    if original.get("form").and_then(Value::as_str) != Some(&row.form)
+        || original.get("sha256").and_then(Value::as_str) != Some(&row.raw_hash)
+        || original.get("issues") != Some(&json!(row.issues))
+    {
+        return Err(format!("baseline association mismatch {}", row.accession).into());
+    }
+    drop(original);
+    let report = filing::parse(&bytes, Some(&row.form), Some(&row.cik), None)?;
+    if report.sha256 != row.raw_hash || report.form != row.form {
+        return Err("primary hash or form mismatch".into());
+    }
+    let hash = store.put(&serde_json::to_vec(&report)?)?;
+    let mut flags = BTreeSet::new();
+    let mut detail_hash = None;
+    let mut source_cik = None;
+    let member = if let Some((cik, h)) = &input.detail {
+        let detail: Value = serde_json::from_slice(&store.load(h)?)?;
+        detail_hash = Some(h);
+        source_cik = Some(cik);
+        match membership(&detail, row, cik) {
+            Ok(m) => Some(m),
+            Err(e) => {
+                flags.insert(e.to_string());
+                None
+            }
+        }
+    } else {
+        flags.insert("missing SEC filing detail".into());
+        None
+    };
+    let count = member.as_ref().map(|m| m.count);
+    let sic = member.as_ref().and_then(|m| m.sic.as_deref());
+    let joint = count.is_some_and(|n| n > 1);
+    let abs = sic == Some("6189") && input.sic.as_deref() == sic;
+    if joint {
+        flags.insert("joint filing requires issuer-specific fact attribution".into());
+    }
+    if sic != input.sic.as_deref() && sic.is_some() {
+        flags.insert("SEC industry codes differ".into());
+    }
+    // Recompute parser-dependent checks. Preserve external evidence gaps,
+    // including any future flag this version does not understand.
+    let concepts = &report.cover_facts;
+    let types = concepts.get("dei:DocumentType");
+    if !types
+        .is_some_and(|t| t.len() == 1 && t.iter().all(|v| v.trim().eq_ignore_ascii_case(&row.form)))
+    {
+        flags.insert("missing or inconsistent inline form".into());
+    }
+    if !concepts.contains_key("dei:AmendmentFlag") {
+        flags.insert("missing amendment evidence".into());
+    }
+    if report.report_period_end.is_none() || report.report_period_end != row.indexed_period {
+        flags.insert("missing or inconsistent report period".into());
+    }
+    if report.items.is_empty() {
+        flags.insert("missing item boundaries".into());
+    }
+    for reason in &row.cross_checks {
+        if !matches!(
+            reason.as_str(),
+            "Cover form not found" | "Missing report period" | "No items located"
+        ) {
+            flags.insert(reason.clone());
+        }
+    }
+    if row.companyfacts_count == 0 {
+        flags.insert("no corroborating Companyfacts observations".into());
+    }
+    if !report.amendment && row.companyfacts_at_period_end == 0 {
+        flags.insert("no period-end Companyfacts observations".into());
+    }
+    let status = if member.is_none() {
+        "unverified"
+    } else if abs {
+        "asset_backed"
+    } else if joint {
+        "joint_review"
+    } else if report.issues.is_empty() && flags.is_empty() {
+        "resolved"
+    } else {
+        "review"
+    };
+    let equities = match (&report.inline_xbrl, &report.report_period_end) {
+        (Some(doc), Some(period)) if status == "resolved" && row.form == "10-K" => {
+            super::watchlist::equities(doc, &row.cik, period)
+        }
+        _ => BTreeSet::new(),
+    };
+    let action = match status {
+        "resolved" => "ready_for_screen",
+        "unverified" => "check_sec_detail",
+        "asset_backed" => "separate_asset_backed_analysis",
+        "joint_review" => "attribute_facts_by_registrant",
+        _ if report
+            .issues
+            .iter()
+            .any(|s| s.contains("amendment flag") || s.contains("form type mismatch")) =>
+        {
+            "reconcile_amendment"
+        }
+        _ if report.issues.iter().any(|s| s.contains("CIK")) => "verify_cover_identity",
+        _ if report.issues.iter().any(|s| s.contains("period")) => "verify_reporting_period",
+        _ if !report.issues.is_empty() => "inspect_primary",
+        _ => "reconcile_external_evidence",
+    };
+    let path = format!(
+        "https://www.sec.gov/Archives/edgar/data/{}/{}/",
+        row.cik.trim_start_matches('0'),
+        row.accession.replace('-', "")
+    );
+    let corrected: Vec<_> = row
+        .issues
+        .iter()
+        .filter(|i| !report.issues.contains(*i))
+        .collect();
+    Ok(
+        json!({"cik":row.cik,"accession":row.accession,"form":row.form,"filed":row.filed,
+        "raw_hash":row.raw_hash,"previous_hash":row.parsed_hash,"parsed_hash":hash,
+        "detail_hash":detail_hash,"detail_cik":source_cik,"filer_count":count,"sic":sic,
+        "report_period":report.report_period_end,"item_count":report.items.len(),
+        "status":status,"action":action,"equity_symbols":equities,"primary_url":format!("{path}{}",row.primary),"removed_warnings":corrected,"issues":report.issues,"holds":flags}),
+    )
+}
+pub(super) fn run(
+    details: &Connection,
+    store: &Objects<'_>,
+    rows: &[Row],
+    path: &Path,
+    objects: &Path,
+    output: &Path,
+    watchlist: Option<&Path>,
+) -> Result<()> {
+    let lock = File::open(path)?;
+    lock.try_lock_shared()?;
+    let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let archive = Objects {
+        dir: objects,
+        gzip: false,
+    };
+    let mut inputs = Vec::new();
+    for row in rows {
+        let sic:Option<String>=db.query_row("select i.sic from jobs j join issuers i using(cik)
+            where j.cik=? and j.accession=? and j.form=? and j.filed=? and j.primary_doc=? and j.raw_hash=? and j.parsed_hash=? and j.state in ('review','parsed')",
+            params![row.cik,row.accession,row.form,row.filed,row.primary,row.raw_hash,row.parsed_hash],|r|r.get(0))
+            .map_err(|e|format!("archive mismatch for {} {}: {e}",row.cik,row.accession))?;
+        let detail = details
+            .query_row(
+                "select cik,hash from details where accession=?",
+                [&row.accession],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        inputs.push(Input { row, detail, sic });
+    }
+    let mut counts = BTreeMap::<String, usize>::new();
+    let mut candidates = super::watchlist::Candidates::default();
+    let mut writer = BufWriter::new(File::create_new(output)?);
+    for group in inputs.chunks(90) {
+        let results = std::thread::scope(|scope| -> Result<Vec<Value>> {
+            let archive = &archive;
+            let handles = group
+                .chunks(30)
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|input| check(input, archive, store).map_err(|e| e.to_string()))
+                            .collect::<std::result::Result<Vec<_>, _>>()
+                    })
+                })
+                .collect::<Vec<_>>();
+            let mut results = Vec::new();
+            for handle in handles {
+                results.extend(handle.join().map_err(|_| "reparse worker stopped")??);
+            }
+            Ok(results)
+        })?;
+        for (input, value) in group.iter().zip(results) {
+            let status = value
+                .get("status")
+                .and_then(Value::as_str)
+                .ok_or("missing disposition")?;
+            let symbols = value
+                .get("equity_symbols")
+                .and_then(Value::as_array)
+                .ok_or("no equity symbol list")?;
+            candidates.add(
+                &input.row.cik,
+                &input.row.accession,
+                &input.row.form,
+                status,
+                symbols,
+            );
+            let n = counts.entry(status.to_owned()).or_default();
+            *n = n.saturating_add(1);
+            writeln!(writer, "{value}")?;
+        }
+        writer.flush()?;
+    }
+    writer.get_ref().sync_all()?;
+    println!("{}", serde_json::to_string(&counts)?);
+    if counts.contains_key("unverified") {
+        return Err("unverified filing details".into());
+    }
+    if let Some(path) = watchlist {
+        candidates.write(&db, path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample() -> (Row, Value) {
+        let row = Row {
+            cik: "0000000002".into(),
+            accession: "0000000001-26-000001".into(),
+            form: "10-K".into(),
+            filed: "2026-01-19".into(),
+            primary: "both.htm".into(),
+            raw_hash: String::new(),
+            parsed_hash: String::new(),
+            indexed_period: Some("2025-12-31".into()),
+            cross_checks: vec![],
+            companyfacts_count: 1,
+            companyfacts_at_period_end: 1,
+            issues: vec![],
+        };
+        let detail = json!({"filersInfo":{"count":2,"filers":[
+                {"cik":"0000000001","form-type":"10-K","assigned-sic":"6798"},
+                {"cik":"0000000002","form-type":"10-K","assigned-sic":"6189"}]},
+            "filingInfo":{"period":"2025-12-31","type":"10-K","withdrawn-flag":"N","filing-date":"2026-01-19","accno":"0000000001-26-000001"},
+            "filingDocs":{"format-files":{"files":[{"doc":"both.htm","seq":1,"type":"10-K"}]}}});
+        (row, detail)
+    }
+    #[test]
+    fn joint_filer_gets_its_own_classification() {
+        let (row, d) = sample();
+        assert!(
+            matches!(membership(&d,&row,"0000000001"),Ok(m) if m.count==2&&m.sic.as_deref()==Some("6189"))
+        );
+        assert!(membership(&d, &row, "0000000003").is_err());
+    }
+    #[test]
+    fn reject_wrong_filer_withdrawal_mismatched_date_or_document() -> Result<()> {
+        let (row, d) = sample();
+        for (path, val) in [
+            ("/filersInfo/count", json!(1)),
+            ("/filersInfo/filers/0/cik", json!("0000000002")),
+            ("/filersInfo/filers/1/cik", json!("0000000003")),
+            ("/filersInfo/filers/1/form-type", json!("10-K/A")),
+            ("/filingInfo/withdrawn-flag", json!("Y")),
+            ("/filingInfo/period", json!("2024-12-31")),
+            ("/filingInfo/filing-date", json!("2026-01-18")),
+            ("/filingInfo/accno", json!("0000000001-26-000002")),
+            ("/filingDocs/format-files/files/0/doc", json!("other.htm")),
+            ("/filingDocs/format-files/files/0/seq", json!(2)),
+        ] {
+            let mut changed = d.clone();
+            *changed.pointer_mut(path).ok_or("fixture path")? = val;
+            if membership(&changed, &row, "0000000001").is_ok() {
+                return Err(format!("accepted invalid {path}").into());
+            }
+        }
+        Ok(())
+    }
+}

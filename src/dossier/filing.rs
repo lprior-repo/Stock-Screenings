@@ -44,6 +44,9 @@ pub struct Item {
     pub end_line_inclusive: usize,
     pub body_sha256: String,
     pub occurrences: Vec<usize>,
+    /// Short earlier Item 8 pointers to the selected financial statements.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub reference_lines: Vec<usize>,
     pub incorporated_by_reference: bool,
 }
 #[derive(Serialize)]
@@ -342,7 +345,11 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
     {
         return None;
     }
-    if annual && label == "1" && title.starts_with("financial statements") {
+    if annual
+        && label == "1"
+        && (title.starts_with("financial statements")
+            || title.starts_with("consolidated financial statements"))
+    {
         return None;
     }
     if [
@@ -362,6 +369,13 @@ fn heading(line: &str, annual: bool, pattern: &regex::Regex) -> Option<String> {
         || (annual && title.starts_with("and item "))
     {
         return None;
+    }
+    if annual
+        && label == "7"
+        && (tail.starts_with(".A.") || tail.starts_with(".a."))
+        && title.contains("market risk")
+    {
+        return Some("7A".into());
     }
     Some(label)
 }
@@ -437,9 +451,112 @@ fn remove_running_heads(
 fn page_number(s: &str) -> bool {
     let s = s.trim_matches([' ', '|']);
     let number = |v: &str| !v.is_empty() && v.len() <= 4 && v.bytes().all(|c| c.is_ascii_digit());
+    let financial = |v: &str| {
+        v.strip_prefix(['F', 'f', 'S', 's'])
+            .and_then(|v| v.trim_start().strip_prefix(['-', '–', '—']))
+            .is_some_and(|v| number(v.trim()))
+    };
     number(s)
+        || financial(s)
         || s.split_once(['-', '–', '—'])
             .is_some_and(|(a, b)| number(a.trim()) && number(b.trim()))
+}
+
+// The schedule or statement page in a contents table may sit in
+// its own cell, on the next line, or after a trailing empty column.
+fn toc_page(line: &str) -> bool {
+    line.trim_end_matches([' ', '|'])
+        .rsplit_once('|')
+        .is_some_and(|(_, v)| page_number(v))
+}
+
+fn annual_subheadings(lines: &[String], cuts: &mut Vec<(usize, Vec<String>)>) {
+    let mut last = String::new();
+    cuts.retain(|(idx, codes)| {
+        let Some(line) = lines.get(*idx) else {
+            return true;
+        };
+        let [label] = codes.as_slice() else {
+            last.clear();
+            return true;
+        };
+        let lower = line.to_ascii_lowercase();
+        let rest = lower
+            .trim_start_matches([' ', '|'])
+            .strip_prefix("item")
+            .map(|s| s.trim_start_matches([' ', '|']))
+            .unwrap_or_default();
+        // Item 15(b) continues Item 15. A standalone amendment may only
+        // have the subsection, so require its parent in the same section.
+        if label == &last
+            && rest
+                .strip_prefix(&label.to_ascii_lowercase())
+                .is_some_and(|s| {
+                    ["(a)", "(b)", "(c)", "(d)"]
+                        .iter()
+                        .any(|p| s.trim_start().starts_with(p))
+                })
+        {
+            return false;
+        }
+        if label == "1"
+            && rest.trim_end_matches(['.', ' ', '|']) == "1"
+            && lines.get(idx.saturating_add(1)).is_some_and(|v| {
+                let t = v.to_ascii_lowercase();
+                t.starts_with("financial statements")
+                    || t.starts_with("consolidated financial statements")
+            })
+        {
+            return false;
+        }
+        last.clone_from(label);
+        true
+    });
+}
+
+fn statement_pointer(lines: &[String]) -> bool {
+    let text = lines
+        .iter()
+        .filter(|s| !page_number(s))
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    let points_to = [
+        "page f-",
+        "pages f-",
+        "following item 15",
+        "following item 16",
+        "see the index to financial statements",
+        "beginning on page",
+        "commencing on page",
+        "begin on page",
+        "see pages ",
+    ]
+    .iter()
+    .any(|s| text.contains(s));
+    let label = text.contains("financial statements")
+        || text.starts_with("see pages ")
+        || text.starts_with("the information called for by item 8")
+        || text.starts_with("this information appears following");
+    // Avoid swallowing an additional disclosure alongside the reference.
+    points_to
+        && label
+        && !text.contains(['$', '%', '|', ';'])
+        && !text.trim_end_matches('.').contains(". ")
+        && ![
+            "except",
+            "however",
+            "restat",
+            "material",
+            "going concern",
+            "disagree",
+            "omitted",
+            "not included",
+            "non-reliance",
+        ]
+        .iter()
+        .any(|s| text.contains(s))
 }
 
 fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Result<Vec<Item>> {
@@ -453,6 +570,9 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
         r"(?i)^\s*(?:,|;|/|&|\band\b)\s*(?:and\s+)?(?:items?\s+)?([0-9]\.[0-9]{2})\b",
     )
     .map_err(|e| Error::Invalid(format!("item continuation pattern: {e}")))?;
+    let business_properties =
+        regex::Regex::new(r"(?i)^[\s|]*items?\s+1\.?\s*(?:and|&)\s*(?:item\s+)?2\b")
+            .map_err(|e| Error::Invalid(e.to_string()))?;
     let mut cuts = Vec::new();
     for (idx, line) in lines.iter().enumerate() {
         let combined;
@@ -465,7 +585,9 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             line.as_str()
         };
         let mut labels = Vec::new();
-        if let Some(label) = heading(text, annual, &pattern) {
+        if annual && business_properties.is_match(text) {
+            labels.extend(["1".to_string(), "2".to_string()]);
+        } else if let Some(label) = heading(text, annual, &pattern) {
             labels.push(label);
             if !annual
                 && let Some(mut rest) = pattern
@@ -507,6 +629,7 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
     }
     if annual {
         remove_running_heads(lines, &mut cuts, &pattern);
+        annual_subheadings(lines, &mut cuts);
     }
     let mut candidates = BTreeMap::<String, Vec<(usize, usize, Option<usize>)>>::new();
     for (i, (start, codes)) in cuts.iter().enumerate() {
@@ -514,19 +637,22 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
         let body = lines.get(start.saturating_add(1)..end).unwrap_or_default();
         // A title followed by a stand-alone page number in a contents
         // table can be longer than an actual "None." disclosure.
+        let repeated_later = |code: &String| {
+            cuts.iter()
+                .skip(i.saturating_add(1))
+                .any(|(_, labels)| labels.contains(code))
+        };
         let toc = annual
-            && ((lines.get(*start).is_some_and(|l| l.len() <= 12)
-                && (body.iter().take(2).any(|l| page_number(l))
-                    || (body.get(2).is_some_and(|l| page_number(l))
-                        && body.iter().take(2).all(|l| l.len() < 140)
-                        && cuts
-                            .iter()
-                            .take(40)
-                            .any(|(idx, labels)| idx > start && labels == codes))))
-                || lines
-                    .get(*start)
-                    .and_then(|l| l.rsplit_once('|'))
-                    .is_some_and(|(_, n)| page_number(n.trim())));
+            && lines.get(*start).is_some_and(|title| {
+                toc_page(title)
+                    || (title.len() <= 12 && body.iter().take(2).any(|l| page_number(l)))
+                    || (*start < 400
+                        && codes.iter().any(repeated_later)
+                        && (body.first().is_some_and(|l| page_number(l))
+                            || (title.len() <= 15 && body.iter().take(3).any(|l| toc_page(l)))
+                            || (body.get(2).is_some_and(|l| page_number(l))
+                                && body.iter().take(2).all(|l| l.len() < 140))))
+            });
         let score = if toc {
             None
         } else {
@@ -552,12 +678,30 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             .get(start.saturating_add(1)..end)
             .unwrap_or_default()
             .join("\n");
-        if entries
+        let mut reference_lines = Vec::new();
+        let competing = entries
             .iter()
             .filter(|v| v.2.is_some_and(|n| n >= 40))
-            .count()
-            > 1
-        {
+            .count();
+        if annual && code == "8" && competing > 1 && size > 5000 {
+            let lower = body.to_ascii_lowercase();
+            if lower.contains("independent registered public accounting firm")
+                && lower.contains("balance sheets")
+                && lower.contains("cash flows")
+            {
+                for &(first, after, score) in &entries {
+                    if first < start
+                        && score.is_some_and(|n| (40..=360).contains(&n))
+                        && lines
+                            .get(first.saturating_add(1)..after)
+                            .is_some_and(statement_pointer)
+                    {
+                        reference_lines.push(first.saturating_add(1));
+                    }
+                }
+            }
+        }
+        if competing.saturating_sub(reference_lines.len()) > 1 {
             issues.insert(format!("Item {code} has multiple substantive candidates"));
         }
         if size == 0
@@ -578,6 +722,7 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
             heading_line: start.saturating_add(1),
             end_line_inclusive: end,
             body_sha256: sha256(body.as_bytes()),
+            reference_lines,
             occurrences: entries.iter().map(|v| v.0.saturating_add(1)).collect(),
             incorporated_by_reference: body
                 .to_ascii_lowercase()
@@ -590,7 +735,11 @@ fn items(lines: &[String], annual: bool, issues: &mut BTreeSet<String>) -> Resul
 
 // Only interpret dates whose order is explicit or follows a supported US cover format.
 fn report_date(text: &str) -> Option<String> {
-    let date = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let date = text
+        .replace(',', ", ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     [
         "[year]-[month]-[day]",
         "[year][month][day]",
@@ -847,7 +996,7 @@ pub fn parse(
         &mut issues,
     );
     if annual
-        && inline_xbrl.is_none()
+        && !cover_facts.contains_key("dei:DocumentPeriodEndDate")
         && let Some(day) = fiscal_cover(&lines)
     {
         if report_period_end.as_ref().is_some_and(|d| d != &day) {
@@ -1258,5 +1407,68 @@ mod pdf_tests {
             assert!(split(&bad, Some("8-K")).is_err());
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod annual_review_tests {
+    use super::*;
+    #[test]
+    fn statements_page_is_not_the_disclosure_and_subparts_stay_in_their_parent() -> Result<()> {
+        let doc=parse(b"Item 8.\nFinancial Statements and Supplementary Data\nF-1\nItem 9. Changes | 34\nPart II\nItem 8. Financial Statements\nAudited consolidated statements by an independent auditor.\nItem 9. Changes\nNone.\nItem 15. Exhibits\nThis exhibits section consists of multiple parts and schedules.\nItem 15(b) List of exhibits\nThe complete list of exhibits follows this introductory sentence.\nSignatures",Some("10-K"),None,None)?;
+        for (label, line, end) in [("8", 6, 7), ("15", 10, 13)] {
+            if !doc.items.iter().any(|it| {
+                it.item == label && it.heading_line == line && it.end_line_inclusive == end
+            }) || doc
+                .issues
+                .iter()
+                .any(|v| v.starts_with(&format!("Item {label} has multiple")))
+            {
+                return Err(Error::Invalid(format!(
+                    "incorrect annual boundaries for {label}"
+                )));
+            }
+        }
+        Ok(())
+    }
+    #[test]
+    fn combined_business_properties_retains_shared_text_and_both_labels() -> Result<()> {
+        let d=parse(b"Items 1 and 2. | Business and Properties | 3\nPart I\nItems 1 and 2. Business and Properties\nOperating companies and leased real estate.\nItem 1A. Risk Factors\nRisks.\nItem 7.A. Market Risk\nDetails.\nItem 1. Consolidated Financial Statements\nStatements.",Some("10-K"),None,None)?;
+        for label in ["1", "2"] {
+            if !d
+                .items
+                .iter()
+                .any(|it| it.item == label && it.heading_line == 3 && it.end_line_inclusive == 4)
+            {
+                return Err(Error::Invalid("combined label lost".into()));
+            }
+        }
+        if !d.items.iter().any(|it| it.item == "7A") {
+            return Err(Error::Invalid("market risk misclassified".into()));
+        }
+        Ok(())
+    }
+    #[test]
+    fn item_eight_pointer_requires_actual_statements_and_preserves_other_disclosures() {
+        let accounts =
+            "Report of Independent Registered Public Accounting Firm\nBalance Sheets\nCash Flows\n"
+                .repeat(80);
+        let body = format!(
+            "Item 8. Financial Statements\nOur financial statements begin on page F-1.\nItem 9. Changes\nNone.\nItem 8. Financial Statements\n{accounts}"
+        );
+        assert!(
+            matches!(parse(body.as_bytes(),Some("10-K"),None,None),Ok(d)if d.items.iter().any(|i|i.item=="8"&&i.reference_lines==[1]) && !d.issues.contains("Item 8 has multiple substantive candidates"))
+        );
+        let warning = body.replace("F-1.", "F-1. We restated prior results.");
+        assert!(
+            matches!(parse(warning.as_bytes(),Some("10-K"),None,None),Ok(d)if d.issues.contains("Item 8 has multiple substantive candidates"))
+        );
+    }
+    #[test]
+    fn competing_real_disclosures_remain_in_review() {
+        let body=b"Item 8. Financial Statements\nFirst set of audited accounts from an independent auditor.\nItem 8. Financial Statements\nAnother substantive set of accounts from a different auditor.";
+        assert!(
+            matches!(parse(body,Some("10-K"),None,None),Ok(d)if d.issues.contains("Item 8 has multiple substantive candidates"))
+        );
     }
 }

@@ -1,8 +1,8 @@
 //! Streaming inline-XBRL parser: one `quick_xml` pass over the primary document,
 //! collecting contexts, units and facts without building a DOM.
 //!
-//! Elements are matched by their literal prefixed names (`ix:nonFraction`,
-//! `xbrli:context`, ...). Exceeding a bound stops parsing and sets `truncated`.
+//! Inline tags use literal names. Instance tags also accept scoped aliases
+//! bound to the XBRL instance namespace. Exceeding a bound stops parsing and sets `truncated`.
 //! HTML void tags (`<br>`, `<hr>`, ...) never open an element, and an end tag closes
 //! the nearest open element with its name; stray end tags are ignored. Truncated or
 //! otherwise broken XML is an error.
@@ -179,6 +179,7 @@ enum Kind {
     Unit,
     Leaf(Leaf),
     Fact(Box<FactMeta>),
+    Continuation(String, Option<String>),
 }
 
 /// One open element. `name` is matched by end tags; `text` is present only for
@@ -216,6 +217,8 @@ struct Parser {
     decoder: Decoder,
     doc: IxbrlDocument,
     stack: Vec<El>,
+    date_refs: Vec<(usize, String)>,
+    fragments: std::collections::BTreeMap<String, Option<(String, Option<String>)>>,
     ctx: Option<CtxBuild>,
     unit: Option<UnitBuild>,
     unit_side: Side,
@@ -257,6 +260,8 @@ impl Parser {
             decoder,
             doc: IxbrlDocument::default(),
             stack: Vec::new(),
+            date_refs: Vec::new(),
+            fragments: std::collections::BTreeMap::new(),
             ctx: None,
             unit: None,
             unit_side: Side::Numerator,
@@ -362,8 +367,39 @@ impl Parser {
         let plain = |kind: Kind| Ok(Some((kind, None)));
         let texted = |kind: Kind| Ok(Some((kind, Some(Collector::default()))));
         let qualified;
-        let tag = if self.default_instance_ns && !name.as_ref().contains(&b':') {
-            qualified = [b"xbrli:".as_slice(), name.as_ref()].concat();
+        let local = e.local_name();
+        let instance_alias = if let Some(prefix) = name.prefix().filter(|p| p.as_ref() != b"xbrli")
+            && matches!(
+                local.as_ref(),
+                b"context"
+                    | b"unit"
+                    | b"unitNumerator"
+                    | b"unitDenominator"
+                    | b"divide"
+                    | b"measure"
+                    | b"identifier"
+                    | b"instant"
+                    | b"startDate"
+                    | b"endDate"
+                    | b"forever"
+            ) {
+            let key = [b"xmlns:".as_slice(), prefix.as_ref()].concat();
+            let declared = attr_value(e, decoder, &key)?;
+            let namespace = declared.as_deref().or_else(|| {
+                self.stack
+                    .iter()
+                    .rev()
+                    .flat_map(|el| el.declarations.iter())
+                    .find(|(name, _)| name == &key)
+                    .map(|(_, ns)| ns.as_str())
+            });
+            namespace == Some("http://www.xbrl.org/2003/instance")
+        } else {
+            false
+        };
+        let tag = if instance_alias || (self.default_instance_ns && !name.as_ref().contains(&b':'))
+        {
+            qualified = [b"xbrli:".as_slice(), local.as_ref()].concat();
             qualified.as_slice()
         } else {
             name.as_ref()
@@ -443,6 +479,18 @@ impl Parser {
                     None => Err(Error::Invalid("missing XBRL dimension axis".into())),
                 }
             }
+            b"ix:continuation" => {
+                let Some(id) = attr_value(e, decoder, b"id")? else {
+                    return plain(Kind::Other);
+                };
+                if self.fragments.len() >= 20_000 {
+                    return Ok(None);
+                }
+                texted(Kind::Continuation(
+                    id,
+                    attr_value(e, decoder, b"continuedAt")?,
+                ))
+            }
             b"ix:nonFraction" | b"ix:nonNumeric" => {
                 if self.doc.facts.len() >= self.limits.max_facts {
                     return Ok(None);
@@ -466,6 +514,13 @@ impl Parser {
                     _ => return Err(Error::Invalid("invalid XBRL sign".into())),
                 };
                 let index = self.doc.facts.len();
+                if concept == "dei:DocumentPeriodEndDate"
+                    && kind == FactKind::NonNumeric
+                    && !nil
+                    && let Some(id) = attr_value(e, decoder, b"continuedAt")?
+                {
+                    self.date_refs.push((index, id));
+                }
                 let format = attr_value(e, decoder, b"format")?;
                 let mut boolean_transform = None;
                 if concept == "dei:AmendmentFlag"
@@ -546,6 +601,15 @@ impl Parser {
             Kind::Leaf(leaf) => {
                 let value = text.map(|(t, _)| t).unwrap_or_default();
                 self.apply_leaf(leaf, value);
+            }
+            Kind::Continuation(id, next) => {
+                let fragment = text
+                    .filter(|(s, overflow)| !overflow && s.len() <= 64)
+                    .map(|(s, _)| (s, next));
+                self.fragments
+                    .entry(id)
+                    .and_modify(|e| *e = None)
+                    .or_insert(fragment);
             }
             Kind::Fact(meta) => {
                 let (rendered, overflow) = text.unwrap_or_default();
@@ -701,6 +765,36 @@ impl Parser {
             }
             if !self.saw_root {
                 return Err(Error::Invalid("document has no root element".to_owned()));
+            }
+        }
+        // Resolve after the complete walk so forward references and duplicate
+        // IDs are handled identically. Never accept a partial date as complete.
+        let mut used = std::collections::BTreeSet::new();
+        for (idx, first) in self.date_refs {
+            let fact = self
+                .doc
+                .facts
+                .get_mut(idx)
+                .ok_or_else(|| Error::Invalid("date fact missing".into()))?;
+            let mut next = Some(&first);
+            let mut count = 0usize;
+            while let Some(id) = next {
+                count = count.saturating_add(1);
+                if count > 16 || id.is_empty() || !used.insert(id.clone()) || self.stopped {
+                    return Err(Error::Invalid("invalid or shared date continuation".into()));
+                }
+                let (part, link) =
+                    self.fragments
+                        .get(id)
+                        .and_then(Option::as_ref)
+                        .ok_or_else(|| {
+                            Error::Invalid("missing or ambiguous date continuation".into())
+                        })?;
+                if fact.text.len().saturating_add(part.len()) > 64 {
+                    return Err(Error::Invalid("overlong period date".into()));
+                }
+                fact.text.push_str(part);
+                next = link.as_ref();
             }
         }
         Ok(self.doc)
@@ -1291,6 +1385,38 @@ mod tests {
         ] {
             let result = parse_ixbrl(format!("{HEAD}{body}").as_bytes());
             assert!(matches!(&result, Err(Error::Invalid(_))), "{result:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod continuation_tests {
+    use super::*;
+    #[test]
+    fn instance_alias_respects_shadowed_namespace() {
+        let raw=br#"<html xmlns:i="http://www.xbrl.org/2003/instance"><i:context id="fy"><i:entity><i:identifier scheme="http://www.sec.gov/CIK">123</i:identifier></i:entity><i:period><i:instant>2025-12-31</i:instant></i:period></i:context><div xmlns:i="urn:other"><i:context id="bad"><i:instant>2024-12-31</i:instant></i:context></div></html>"#;
+        assert!(
+            matches!(parse_ixbrl(raw),Ok(doc) if doc.contexts.len()==1&&doc.contexts.get("fy").is_some_and(|c|c.entity_id=="123"))
+        );
+    }
+    #[test]
+    fn cover_date_uses_explicit_links_instead_of_adjacent_text() {
+        let s=br#"<html><ix:continuation id="b">2025</ix:continuation><ix:nonNumeric name="dei:DocumentPeriodEndDate" continuedAt="a">December 31</ix:nonNumeric>2026<ix:continuation id="a" continuedAt="b">, </ix:continuation></html>"#;
+        assert!(
+            matches!(parse_ixbrl(s),Ok(doc)if doc.facts.first().is_some_and(|f|f.text=="December 31,2025"))
+        );
+    }
+    #[test]
+    fn invalid_date_references_fail_closed() {
+        for fragment in [
+            "",
+            r#"<ix:continuation id="a">1</ix:continuation><ix:continuation id="a">2</ix:continuation>"#,
+            r#"<ix:continuation id="a" continuedAt="a">3</ix:continuation>"#,
+        ] {
+            let s = format!(
+                r#"<html><ix:nonNumeric name="dei:DocumentPeriodEndDate" continuedAt="a">January 1</ix:nonNumeric>{fragment}</html>"#
+            );
+            assert!(parse_ixbrl(s.as_bytes()).is_err());
         }
     }
 }
