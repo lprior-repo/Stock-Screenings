@@ -169,6 +169,7 @@ fn parse(bytes: &[u8]) -> Result<IxbrlDocument> {
                     Decimal::from_str_exact(value).ok()
                 };
                 parser.doc.facts.push(IxbrlFact {
+                    boolean_transform: None,
                     concept: std::str::from_utf8(name.as_ref())
                         .map_err(|_| invalid())?
                         .to_string(),

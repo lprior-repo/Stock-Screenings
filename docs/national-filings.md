@@ -35,7 +35,7 @@ target/release/us-archive fetch data/edgar/year.db data/edgar/objects --retry --
 target/release/us-archive verify data/edgar/year.db data/edgar/objects
 ```
 
-Use one worker with one object directory per database. Each call takes the newest pending rows matching the selectors and saves progress per job. Repeat the bounded command to continue. Retry selects failures and reuses a saved raw object when present. The shared SEC transport paces requests and applies rate-limit cooldowns. Check disk space before increasing the batch. The default limit is 25 and the maximum is 10,000 per invocation. An empty selection does no work.
+Use one worker with one object directory per database. The fetch and reparse commands take an exclusive file lock. Verification takes a shared lock. Use a consistent SQLite backup for a progress check while a worker is active. Each call takes the newest pending rows matching the selectors and saves progress per job. Repeat the bounded command to continue. Retry selects failures and reuses a saved raw object when present. The shared SEC transport paces requests and applies rate-limit cooldowns. Check disk space before increasing the batch. The default limit is 25 and the maximum is 10,000 per invocation. An empty selection does no work.
 
 | Job state | Evidence |
 |---|---|
@@ -46,7 +46,43 @@ Use one worker with one object directory per database. Each call takes the newes
 | review | Output saved with a warning or partial coverage |
 | failed | Fetch or parse failure. Inspect `jobs.reason` and any retained raw object |
 
-Read `objects/<raw_hash>` and `objects/<parsed_hash>`. Verification rehashes saved objects and checks the derived document's raw digest and form. It also checks the accession on parsed current reports and hashes of separately fetched exhibits. Verification reports failures separately from review cases. It does not establish the accuracy of every reported figure. A full 8-K above the 64 MiB body limit falls back to the primary and up to 32 indexed HTML or text exhibits within a separate 64 MiB budget. The fallback records partial coverage and stays in review. PDF, image-only and unsupported documents may need other tools.
+Read `objects/<raw_hash>` and `objects/<parsed_hash>` for uncompressed runs. Verification rehashes saved objects and checks the derived document's raw digest and form. It also checks the accession on parsed current reports and hashes of separately fetched exhibits. Verification reports failures separately from review cases. It does not establish the accuracy of every reported figure. A full 8-K above the 64 MiB body limit falls back to the primary and up to 32 indexed HTML or text exhibits within a separate 64 MiB budget. The fallback records partial coverage and stays in review. PDF, image-only and unsupported documents may need other tools.
+
+### Run a filing window and keep an audit trail
+
+The following example selects the six principal domestic form labels in the December run. It works on either index mode. Dates must fall inside the indexed window. An empty result means that there were no matching jobs in the requested state.
+
+```sh
+db=data/edgar/year.db
+objects=data/edgar/objects
+forms=10-K,10-K/A,10-Q,10-Q/A,8-K,8-K/A
+target/release/us-archive fetch "$db" "$objects" --form "$forms" \
+  --since 2026-12-01 --through 2026-12-16 --limit 10000 --gzip --reserve-mib 4096
+target/release/us-archive verify "$db" "$objects" --manifest data/edgar/attempts.jsonl
+```
+
+On Linux, `--reserve-mib` checks the object filesystem before each new filing. The default is 1,024 MiB. A large filing can still use part of this reserve. For other operating systems omit that option. Gzip is optional. A directory can contain both plain and compressed objects. Hashes always refer to the original uncompressed bytes. Reads reject duplicate encodings, digest mismatches, invalid compressed streams and oversized expansion. For either encoding, use `us-archive read OBJECTS SHA256 NEW_FILE` to export verified bytes.
+
+The manifest is a new JSON Lines file with one row per attempted issuer and accession. It covers the whole database and excludes pending jobs. It includes hashes, source identity, parser status, flags and available document counts. Treat the export as incomplete if verification returns an error. `verified` means the saved objects passed integrity checks. A review row still requires investigation. Count distinct accessions separately from issuer jobs. Joint registrations create multiple rows for a single filing.
+
+After a parser update, rerun selected forms without further downloads. This example reprocesses every saved 10-Q and amendment across the indexed date range. The database records the previous and new hashes and labels in `parse_revisions`. Old objects remain available. Partial reports that used separately retrieved exhibits stay unchanged.
+
+```sh
+target/release/us-archive reparse "$db" "$objects" --form 10-Q,10-Q/A --gzip
+target/release/us-archive verify "$db" "$objects" --manifest data/edgar/rechecked.jsonl
+```
+
+Quarterly reports enter review if their cover CIK, SEC context, document type or amendment status cannot be reconciled. Multiple registrants require attribution by entity. A cover flag may use a fixed Boolean transformation on an unrelated visible word. The parser checks the in-scope transformation namespace, preserves the displayed text and records the transformed value separately. An unknown rule remains unresolved.
+
+### Review PDF exhibits
+
+For a current report with an embedded PDF, the manifest's `pdfs` list links the filename and decoded PDF digest. A second document labeled like the primary can be retained as a PDF only after a sequence-one HTML primary, a matching form code, the expected later sequence, a named uuencoded PDF wrapper and a valid PDF header and end marker. The filing stays in review. Two competing HTML primaries still fail.
+
+```sh
+tools/review-pdf.sh "$objects" "$PDF_SHA256" out/pdf-review
+```
+
+The helper reads a verified object, renders each page through Poppler and applies English Tesseract OCR. It requires Bash, GNU coreutils, Poppler and Tesseract. It accepts up to 250 pages. Keep the source, page renders and OCR manifest together. Check the original page before relying on any extracted figure.
 
 ## Screen the symbols
 

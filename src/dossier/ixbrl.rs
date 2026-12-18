@@ -14,7 +14,8 @@ use quick_xml::events::{BytesEnd, BytesRef, BytesStart, Event};
 use rust_decimal::Decimal;
 
 use super::types::{
-    FactKind, IxbrlDocument, IxbrlFact, MAX_FACT_TEXT_CHARS, XbrlContext, XbrlDimension, XbrlPeriod,
+    BooleanTransform, FactKind, IxbrlDocument, IxbrlFact, MAX_FACT_TEXT_CHARS, XbrlContext,
+    XbrlDimension, XbrlPeriod,
 };
 use crate::error::{Error, Result};
 
@@ -183,6 +184,7 @@ enum Kind {
 /// One open element. `name` is matched by end tags; `text` is present only for
 /// elements whose text is retained.
 struct El {
+    declarations: Vec<(Vec<u8>, String)>,
     name: Box<[u8]>,
     kind: Kind,
     text: Option<Collector>,
@@ -344,6 +346,7 @@ impl Parser {
             self.finish_el(kind, text);
         } else {
             self.stack.push(El {
+                declarations: namespace_declarations(e, self.decoder)?,
                 name: e.name().as_ref().into(),
                 kind,
                 text,
@@ -463,7 +466,32 @@ impl Parser {
                     _ => return Err(Error::Invalid("invalid XBRL sign".into())),
                 };
                 let index = self.doc.facts.len();
+                let format = attr_value(e, decoder, b"format")?;
+                let mut boolean_transform = None;
+                if concept == "dei:AmendmentFlag"
+                    && let Some(qname) = format.as_deref()
+                {
+                    let namespace = if let Some((prefix, _)) = qname.split_once(':') {
+                        let key = format!("xmlns:{prefix}");
+                        attr_value(e, decoder, key.as_bytes())?.or_else(|| {
+                            self.stack
+                                .iter()
+                                .rev()
+                                .flat_map(|el| el.declarations.iter())
+                                .find(|(name, _)| name == key.as_bytes())
+                                .map(|(_, ns)| ns.clone())
+                        })
+                    } else {
+                        None
+                    };
+                    boolean_transform = Some(BooleanTransform {
+                        format: qname.to_owned(),
+                        namespace,
+                        value: None,
+                    });
+                }
                 self.doc.facts.push(IxbrlFact {
+                    boolean_transform,
                     concept,
                     context_ref: attr_value(e, decoder, b"contextRef")?.unwrap_or_default(),
                     unit_ref: attr_value(e, decoder, b"unitRef")?,
@@ -476,7 +504,7 @@ impl Parser {
                 let meta = FactMeta {
                     index,
                     kind,
-                    format: attr_value(e, decoder, b"format")?,
+                    format,
                     scale: attr_value(e, decoder, b"scale")?,
                     negative,
                     nil,
@@ -644,6 +672,12 @@ impl Parser {
             )
         };
         if let Some(fact) = self.doc.facts.get_mut(meta.index) {
+            if !meta.nil
+                && !overflow
+                && let Some(transform) = &mut fact.boolean_transform
+            {
+                transform.value = boolean_value(transform, &rendered);
+            }
             fact.text = rendered;
             fact.amount = amount;
         }
@@ -670,6 +704,53 @@ impl Parser {
             }
         }
         Ok(self.doc)
+    }
+}
+
+// Keep the nearest prefix binding, including unknown namespaces that
+// shadow a legitimate outer binding. Prefix spelling alone is insufficient.
+fn namespace_declarations(e: &BytesStart<'_>, decoder: Decoder) -> Result<Vec<(Vec<u8>, String)>> {
+    let mut bindings = Vec::new();
+    if e.windows(6).any(|b| b == b"xmlns:") {
+        for a in e.attributes() {
+            let a = a.map_err(|err| Error::Invalid(format!("namespace attribute: {err}")))?;
+            if a.key.as_ref().starts_with(b"xmlns:") {
+                let value = a
+                    .decode_and_unescape_value(decoder)
+                    .map_err(|err| Error::Invalid(format!("namespace binding: {err}")))?;
+                bindings.push((a.key.as_ref().to_vec(), value.into_owned()));
+            }
+        }
+    }
+    Ok(bindings)
+}
+
+fn boolean_value(transform: &BooleanTransform, text: &str) -> Option<bool> {
+    let (prefix, rule) = transform.format.split_once(':')?;
+    if prefix.is_empty() {
+        return None;
+    }
+    match transform.namespace.as_deref()? {
+        "http://www.xbrl.org/inlineXBRL/transformation/2020-02-12"
+        | "http://www.xbrl.org/inlineXBRL/transformation/2022-02-16" => match rule {
+            "fixed-true" => Some(true),
+            "fixed-false" => Some(false),
+            _ => None,
+        },
+        "http://www.xbrl.org/inlineXBRL/transformation/2011-07-31"
+        | "http://www.xbrl.org/inlineXBRL/transformation/2015-02-26" => match rule {
+            "booleantrue" => Some(true),
+            "booleanfalse" => Some(false),
+            _ => None,
+        },
+        "http://www.sec.gov/inlineXBRL/transformation/2015-08-31" if rule == "boolballotbox" => {
+            match text.trim() {
+                "☐" => Some(false),
+                "☑" | "☒" => Some(true),
+                _ => None,
+            }
+        }
+        _ => None,
     }
 }
 
@@ -816,6 +897,28 @@ mod tests {
         Decimal::from_str_exact(s).ok()
     }
 
+    #[test]
+    fn fixed_boolean_uses_scoped_transform_and_retains_display() -> Result<()> {
+        let d = parse(
+            r#"<div xmlns:t="http://www.xbrl.org/inlineXBRL/transformation/2022-02-16">
+        <ix:nonNumeric name="dei:AmendmentFlag" format="t:fixed-false"><span>THE</span></ix:nonNumeric>
+        <div xmlns:t="urn:other"><ix:nonNumeric name="dei:AmendmentFlag" format="t:fixed-true">true</ix:nonNumeric></div>
+        <ix:nonNumeric name="dei:AmendmentFlag" format="t:fixed-true">/A</ix:nonNumeric>
+        <ix:nonNumeric name="dei:AmendmentFlag" format="t:unsupported">false</ix:nonNumeric>
+        <ix:nonNumeric name="dei:AmendmentFlag" xmlns:s="http://www.sec.gov/inlineXBRL/transformation/2015-08-31" format="s:boolballotbox">&#9744;</ix:nonNumeric>
+        <ix:nonNumeric name="dei:AmendmentFlag" format="t:fixed-false" xsi:nil="true"/>
+        </div>"#,
+        )?;
+        assert_eq!(d.facts.first().map(|f| f.text.as_str()), Some("THE"));
+        assert_eq!(
+            d.facts
+                .iter()
+                .map(IxbrlFact::amendment_flag)
+                .collect::<Vec<_>>(),
+            [Some(false), None, Some(true), None, Some(false), None]
+        );
+        Ok(())
+    }
     fn num(concept: &str, format: &str, scale: &str, sign: &str, text: &str) -> String {
         format!(
             r#"<ix:nonFraction name="{concept}" contextRef="c_FY24" unitRef="usd" decimals="-6" format="{format}" scale="{scale}" sign="{sign}">{text}</ix:nonFraction>"#

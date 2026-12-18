@@ -152,6 +152,70 @@ struct Part<'a> {
     body: &'a str,
 }
 
+// EDGAR strips trailing spaces (zero sextets) from some uuencoded rows.
+// The length byte fixes the decoded length. Never strip bytes from a binary.
+pub fn uudecode(text: &str) -> Option<Vec<u8>> {
+    let mut lines = text.lines();
+    let header = lines.next()?.strip_prefix("begin 644 ")?;
+    if header.is_empty() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == "end" {
+            return lines.next().is_none().then_some(bytes);
+        }
+        if line.is_empty() {
+            continue;
+        }
+        let (&count, rest) = line.as_bytes().split_first()?;
+        let n = usize::from(count.checked_sub(32)?);
+        if n > 45
+            || rest.len() > n.div_ceil(3).checked_mul(4)?
+            || !rest.iter().all(|c| (32..=96).contains(c))
+        {
+            return None;
+        }
+        let mut sextets = rest
+            .iter()
+            .map(|v| v.saturating_sub(32) & 63)
+            .chain(std::iter::repeat(0));
+        let mut row = Vec::with_capacity(45);
+        for _ in 0..n.div_ceil(3) {
+            let (a, b, c, d) = (
+                sextets.next()?,
+                sextets.next()?,
+                sextets.next()?,
+                sextets.next()?,
+            );
+            row.extend([(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]);
+        }
+        if u64::try_from(bytes.len().checked_add(n)?).ok()? > MAX_PAYLOAD_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(row.get(..n)?);
+    }
+    None
+}
+
+/// EDGAR binary attachments have an outer PDF wrapper and a uuencoded body.
+/// Do not infer an exhibit number or a signed classification from a filename.
+pub fn pdf_body(name: &str, body: &str) -> Option<Vec<u8>> {
+    if !name.to_ascii_lowercase().ends_with(".pdf") {
+        return None;
+    }
+    let text = body
+        .trim()
+        .strip_prefix("<PDF>")?
+        .strip_suffix("</PDF>")?
+        .trim();
+    if text.lines().next()?.strip_prefix("begin 644 ")? != name {
+        return None;
+    }
+    let bytes = uudecode(text)?;
+    (bytes.starts_with(b"%PDF-") && bytes.trim_ascii_end().ends_with(b"%%EOF")).then_some(bytes)
+}
+
 fn split<'a>(text: &'a str, form: Option<&'a str>) -> Result<(Part<'a>, Vec<Part<'a>>)> {
     let mut chunks = text.split("<DOCUMENT>");
     let header = chunks.next().unwrap_or_default();
@@ -168,7 +232,8 @@ fn split<'a>(text: &'a str, form: Option<&'a str>) -> Result<(Part<'a>, Vec<Part
             vec![],
         ));
     }
-    let mut primary = None;
+    let mut primary: Option<Part<'a>> = None;
+    let mut first_html = false;
     let mut attachments = Vec::new();
     for (i, chunk) in chunks.enumerate() {
         if i >= MAX_DOCS {
@@ -191,6 +256,26 @@ fn split<'a>(text: &'a str, form: Option<&'a str>) -> Result<(Part<'a>, Vec<Part
             body,
         };
         if supported(kind) {
+            // Some filers repeat the form code on a PDF attachment. Accept
+            // that layout only after an unambiguous sequence-one HTML primary.
+            if first_html
+                && primary.as_ref().is_some_and(|p| p.kind == kind)
+                && field(meta, "<SEQUENCE>").and_then(|v| v.parse::<usize>().ok())
+                    == i.checked_add(1)
+                && part.name.is_some_and(|name| pdf_body(name, body).is_some())
+            {
+                attachments.push(part);
+                continue;
+            }
+            first_html = i == 0
+                && field(meta, "<SEQUENCE>") == Some("1")
+                && part.name.is_some_and(|n| {
+                    matches!(
+                        n.to_ascii_lowercase().rsplit('.').next(),
+                        Some("htm" | "html")
+                    )
+                })
+                && !body.trim_start().starts_with("<PDF>");
             if primary.is_some() || form.is_some_and(|f| f != kind) {
                 return Err(Error::Invalid("conflicting primary form".into()));
             }
@@ -569,11 +654,7 @@ fn cover_period(
     for fact in doc.into_iter().flat_map(|d| &d.facts).filter(|f| !f.nil) {
         match fact.concept.as_str() {
             "dei:AmendmentFlag" => {
-                let flag = match fact.text.trim().to_ascii_lowercase().as_str() {
-                    "true" | "1" | "yes" => Some(true),
-                    "false" | "0" | "no" => Some(false),
-                    _ => None,
-                };
+                let flag = fact.amendment_flag();
                 if flag != Some(amended) {
                     issues.insert("cover amendment flag unclear or inconsistent with form".into());
                 }
@@ -814,6 +895,11 @@ pub fn parse(
     let mut attachments = Vec::new();
     for other in others {
         let mut rendered = None;
+        if supported(other.kind) {
+            issues.insert(
+                "additional PDF tagged with primary form type requires exhibit review".into(),
+            );
+        }
         if other.kind.starts_with("EX-") && !other.kind.starts_with("EX-101") {
             let name = other.name.unwrap_or_default().to_ascii_lowercase();
             if name.ends_with(".htm") || name.ends_with(".html") || name.ends_with(".txt") {
@@ -1142,6 +1228,35 @@ PUBLIC DOCUMENT COUNT: 2
         let conflict = annual(&submitted)?;
         assert!(conflict.report_period_end.is_none());
         assert!(conflict.issues.contains("conflicting report period ends"));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod pdf_tests {
+    use super::*;
+    #[test]
+    fn duplicate_form_permitted_only_for_a_later_embedded_pdf() -> Result<()> {
+        let text = "<DOCUMENT>\n<TYPE>8-K\n<SEQUENCE>1\n<FILENAME>primary.htm\n<TEXT><html>Item 9.01 Exhibits</html></TEXT></DOCUMENT>\n<DOCUMENT>\n<TYPE>8-K\n<SEQUENCE>2\n<FILENAME>file.pdf\n<TEXT><PDF>\nbegin 644 file.pdf\n.)5!$1BTQ+C0*)25%3T8\n\nend\n</PDF></TEXT></DOCUMENT>";
+        let (primary, other) = split(text, Some("8-K"))?;
+        assert_eq!(primary.name, Some("primary.htm"));
+        assert_eq!(other.len(), 1);
+        assert_eq!(
+            other
+                .first()
+                .and_then(|p| pdf_body("file.pdf", p.body))
+                .as_deref(),
+            Some(b"%PDF-1.4\n%%EOF".as_slice())
+        );
+        for bad in [
+            text.replace("file.pdf", "file.htm"),
+            text.replace("<SEQUENCE>2", "<SEQUENCE>1"),
+            text.replace(".)5!", "....."),
+            text.replace("begin 644 file", "begin 644 wrong"),
+            text.replace("primary.htm", "primary.pdf"),
+        ] {
+            assert!(split(&bad, Some("8-K")).is_err());
+        }
         Ok(())
     }
 }

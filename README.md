@@ -4,7 +4,7 @@ Start with the [investment framework](docs/FRAMEWORK.txt). The Rust CLI archives
 
 ## Find filings across EDGAR
 
-Use the [national filing inventory](docs/national-filings.md) to download and index the SEC bulk archives, fetch documents in resumable batches, verify saved objects and export watchlists. The [filing review](docs/case-resolution.md) tracks the 23 previous warnings individually. The December 16 sample still has two blocking filings.
+Use the [national filing inventory](docs/national-filings.md) to download and index the SEC bulk archives, fetch documents in resumable batches, verify saved objects and export watchlists. The [filing review](docs/case-resolution.md) tracks the 23 previous warnings individually. The four-company sample still has two blocking filings. The [December 1–16 national audit](docs/december-sweep.md) covers 2,880 distinct filings and links the outstanding review queue.
 
 ## Screen a watchlist in one command
 

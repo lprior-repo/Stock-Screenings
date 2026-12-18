@@ -400,6 +400,7 @@ mod tests {
 
     fn valued(concept: &str, context_ref: &str, unit: &str, amount: i64) -> IxbrlFact {
         IxbrlFact {
+            boolean_transform: None,
             concept: concept.to_owned(),
             context_ref: context_ref.to_owned(),
             unit_ref: Some(unit.to_owned()),

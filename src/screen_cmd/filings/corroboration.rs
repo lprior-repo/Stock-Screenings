@@ -156,52 +156,15 @@ fn cover_only(report: &filing::Filing) -> bool {
             .is_some_and(cover_list)
 }
 
-// EDGAR strips trailing spaces (zero sextets) from some uuencoded rows.
-// The length byte fixes the decoded length. Never strip bytes from a binary.
-fn uudecode(text: &str) -> Option<Vec<u8>> {
-    let mut lines = text.lines();
-    let header = lines.next()?.strip_prefix("begin 644 ")?;
-    if header.is_empty() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    while let Some(line) = lines.next() {
-        if line == "end" {
-            return lines.next().is_none().then_some(bytes);
-        }
-        if line.is_empty() {
-            continue;
-        }
-        let (&count, rest) = line.as_bytes().split_first()?;
-        let n = usize::from(count.checked_sub(32)?);
-        if n > 45
-            || rest.len() > n.div_ceil(3).checked_mul(4)?
-            || !rest.iter().all(|c| (32..=96).contains(c))
-        {
-            return None;
-        }
-        let mut sextets = rest
-            .iter()
-            .map(|v| v.saturating_sub(32) & 63)
-            .chain(std::iter::repeat(0));
-        let mut row = Vec::with_capacity(45);
-        for _ in 0..n.div_ceil(3) {
-            let (a, b, c, d) = (
-                sextets.next()?,
-                sextets.next()?,
-                sextets.next()?,
-                sextets.next()?,
-            );
-            row.extend([(a << 2) | (b >> 4), (b << 4) | (c >> 2), (c << 6) | d]);
-        }
-        bytes.extend_from_slice(row.get(..n)?);
-    }
-    None
-}
+use screener::dossier::filing::uudecode;
 
 fn same_body(block: &str, bytes: &[u8]) -> Option<bool> {
     let (_, text) = block.split_once("<TEXT>")?;
     let body = text.strip_suffix("</TEXT>")?.trim();
+    let body = body
+        .strip_prefix("<PDF>")
+        .and_then(|s| s.strip_suffix("</PDF>"))
+        .map_or(body, str::trim);
     if body.starts_with("begin ") {
         return Some(uudecode(body)? == bytes);
     }

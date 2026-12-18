@@ -44,7 +44,17 @@ pub enum FactKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BooleanTransform {
+    pub format: String,
+    pub namespace: Option<String>,
+    pub value: Option<bool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IxbrlFact {
+    /// The original displayed text stays in text, even for a fixed transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boolean_transform: Option<BooleanTransform>,
     /// `prefix:Local` concept name, e.g. `us-gaap:FinanceLeaseLiability`.
     pub concept: String,
     pub context_ref: String,
@@ -56,6 +66,22 @@ pub struct IxbrlFact {
     /// Signed, scaled value for `NonFraction` facts with a parsable value; `None` for nil/unparsable/non-numeric.
     pub amount: Option<Decimal>,
     pub nil: bool,
+}
+
+impl IxbrlFact {
+    pub fn amendment_flag(&self) -> Option<bool> {
+        if self.nil || self.concept != "dei:AmendmentFlag" || self.kind != FactKind::NonNumeric {
+            return None;
+        }
+        if let Some(transformed) = &self.boolean_transform {
+            return transformed.value;
+        }
+        match self.text.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        }
+    }
 }
 
 /// Longest retained `IxbrlFact::text` in characters.
