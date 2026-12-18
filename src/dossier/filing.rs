@@ -3,11 +3,13 @@
 mod annual;
 mod evidence;
 mod indexed;
+mod review;
 use super::{sections::render_document, types::IxbrlDocument};
 use crate::{
     error::{Error, Result},
     model::{MAX_PAYLOAD_BYTES, sha256},
 };
+pub use review::{SectionReview, reviewed_sections};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 

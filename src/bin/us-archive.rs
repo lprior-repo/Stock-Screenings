@@ -238,7 +238,7 @@ fn main() -> Result<()> {
             let mut zip = ZipArchive::new(BufReader::new(File::open(archive)?))?;
             let bytes = read_member(zip.by_name(&member)?)?;
             let doc: serde_json::Value = serde_json::from_slice(&bytes)?;
-            if doc.get("cik").and_then(serde_json::Value::as_u64) != Some(cik.parse()?)
+            if screener::sources::normalized_cik(doc.get("cik")).as_deref() != Some(cik.as_str())
                 || !doc.get("facts").is_some_and(serde_json::Value::is_object)
             {
                 return Err("wrong facts identity".into());

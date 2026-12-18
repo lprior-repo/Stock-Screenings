@@ -389,7 +389,7 @@ pub(super) fn run(cfg: Run<'_>) -> Result<()> {
 
 // Compare amendment and original on economic keys. XBRL IDs are local
 // to each filing, and segment values must never replace a company total.
-fn facts<'a>(
+pub(super) fn facts<'a>(
     doc: &'a IxbrlDocument,
     cik: &str,
 ) -> BTreeMap<(String, String, String), super::attribution::Amounts<'a>> {

@@ -1,6 +1,8 @@
 //! Reconcile annual review rows against the SEC filing detail and archived primary.
 #[path = "annual_review/attribution.rs"]
 mod attribution;
+#[path = "annual_review/dispositions.rs"]
+mod dispositions;
 #[path = "annual_review/examine.rs"]
 mod examine;
 #[path = "annual_review/master.rs"]
@@ -21,6 +23,8 @@ mod resolve;
 mod statements;
 #[path = "annual_review/supplement.rs"]
 mod supplement;
+#[path = "annual_review/trace.rs"]
+mod trace;
 #[path = "annual_review/watchlist.rs"]
 mod watchlist;
 use clap::{Parser, Subcommand};
@@ -55,6 +59,19 @@ struct Args {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Reconcile the frozen August 4 evidence without overriding screening restrictions.
+    Dispositions { docs: PathBuf, output: PathBuf },
+    /// Check original annual balances and reviewed section evidence for every hold.
+    Trace {
+        objects: PathBuf,
+        ledger: PathBuf,
+        cases: PathBuf,
+        facts: PathBuf,
+        expected: String,
+        output: PathBuf,
+    },
+    /// Render a comparative filing (including 10-Q) without assigning a 10-K form.
+    Render { input: PathBuf, output: PathBuf },
     /// Reparse archived bytes, verify identities, and write one decision per input review row.
     Resolve {
         db: PathBuf,
@@ -334,6 +351,28 @@ fn main() -> Result<()> {
         gzip: true,
     };
     match args.command {
+        Command::Dispositions { docs, output } => dispositions::run(&docs, &output),
+        Command::Trace {
+            objects,
+            ledger,
+            cases,
+            facts,
+            expected,
+            output,
+        } => trace::run(trace::Trace {
+            rows: &rows,
+            store: &store,
+            raw: Objects {
+                dir: &objects,
+                gzip: false,
+            },
+            ledger: &ledger,
+            cases: &cases,
+            facts: &facts,
+            expected: &expected,
+            output: &output,
+        }),
+        Command::Render { input, output } => trace::render(&input, &output),
         Command::Examine {
             db: archive,
             objects,

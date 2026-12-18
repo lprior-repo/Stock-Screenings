@@ -19,6 +19,7 @@ mod market_capture;
 mod market_evidence;
 mod parallel;
 mod parse;
+pub use parse::cik as normalized_cik;
 mod price_history;
 mod reconcile;
 mod request_pacing;

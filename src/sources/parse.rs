@@ -84,7 +84,8 @@ pub(super) fn ticker(value: &str) -> Result<String> {
     Ok(value.into())
 }
 
-pub(super) fn cik(value: Option<&Value>) -> Option<String> {
+/// Normalize numeric and string CIKs without accepting zero, floats or signs.
+pub fn cik(value: Option<&Value>) -> Option<String> {
     let value = value?;
     let text = match value {
         Value::String(text) => text.trim().to_owned(),
