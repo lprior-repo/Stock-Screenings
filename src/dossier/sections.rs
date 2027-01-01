@@ -657,4 +657,18 @@ mod tests {
         );
         Ok(())
     }
+
+    #[test]
+    fn visible_text_survives_hidden_media_void_elements() -> Result<()> {
+        for hidden in [
+            "<span style=\"display:none\">Hidden<embed></span>",
+            "<div style=\"display:none\"><video><source></video></div>",
+            "<div style=\"display:none\"><video><track></video></div>",
+            "<span style=\"display:none\"><b>Hidden</b></span>",
+        ] {
+            let html = format!("<html><body>{hidden}<p>Visible text.</p></body></html>");
+            assert_eq!(render_lines(html.as_bytes())?, vec!["Visible text."]);
+        }
+        Ok(())
+    }
 }
