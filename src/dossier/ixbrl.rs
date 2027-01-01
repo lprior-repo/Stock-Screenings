@@ -80,7 +80,8 @@ fn predefined_entity(name: &str) -> Option<&'static str> {
 
 /// HTML void elements take no content and no end tag, even when written without a slash.
 const VOID_ELEMENTS: &[&[u8]] = &[
-    b"area", b"base", b"br", b"col", b"hr", b"img", b"input", b"link", b"meta", b"wbr",
+    b"area", b"base", b"br", b"col", b"embed", b"hr", b"img", b"input", b"link", b"meta",
+    b"source", b"track", b"wbr",
 ];
 
 /// Whether a local element name is an HTML void element (case-insensitive).
@@ -1079,5 +1080,13 @@ mod tests {
             let result = parse_ixbrl(format!("{HEAD}{body}").as_bytes());
             assert!(matches!(&result, Err(Error::Invalid(_))), "{result:?}");
         }
+    }
+
+    #[test]
+    fn html_media_void_elements_are_recognized_case_insensitively() {
+        for tag in [b"embed".as_slice(), b"SOURCE", b"TrAcK"] {
+            assert!(is_void_element(tag));
+        }
+        assert!(!is_void_element(b"video"));
     }
 }
